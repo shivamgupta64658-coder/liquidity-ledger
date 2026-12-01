@@ -547,26 +547,47 @@ function classify(list){
   r.incomeT=Object.values(r.income).reduce((a,b)=>a+b,0);r.spendT=r.budgeted+r.unbudgeted;
   return r;
 }
-function planFor(m){
+function planData(m){
   const cur=m===S.month,h=cur?null:S.monthHistory.find(x=>x.month===m);
-  if(!cur&&!h)return "";
+  if(!cur&&!h)return null;
   const lines=cur?S.budgets.filter(b=>!b.recoverFrom).map(b=>({name:b.name,kind:b.kind,avail:avail(b),spent:spentOf(b)})):h.lines.filter(l=>!l.recover).map(l=>({name:l.name,kind:l.kind,avail:N(l.budget)+N(l.carryIn),spent:N(l.spent)}));
   const inc=cur?S.incomes.filter(i=>i.accrued.includes(m)).map(i=>{const r=S.receivables.find(x=>x.id===i.recvId);return{name:i.name,amount:N(i.amount),due:r?Math.max(0,rAmt(r)):0}}):(h.incomes||[]);
-  const sum=(a,f)=>a.reduce((x,y)=>x+f(y),0),ex=lines.filter(l=>l.kind==="exp"),iv=lines.filter(l=>l.kind==="inv");
-  const incT=sum(inc,i=>i.amount),dueT=sum(inc,i=>i.due),exB=sum(ex,l=>l.avail),exS=sum(ex,l=>l.spent),ivB=sum(iv,l=>l.avail),ivS=sum(iv,l=>l.spent);
-  const over=sum(ex,l=>Math.max(0,l.spent-l.avail));
-  const unb=S.txns.filter(t=>t.month===m&&t.tag.type==="head").reduce((a,t)=>a+(t.dir==="out"?t.amt:-t.amt),0);
-  const planned=incT-exB-ivB,expected=planned-over-unb;
-  const kv=(l,v,cls="")=>`<div class="kv"><span>${l}</span><b class="${cls}">${v}</b></div>`;
-  return `<section><h2>Plan for ${mLabel(m)} <small>accrual basis</small></h2><div class="list" style="padding:4px 14px">
-    ${kv("Income accrued",fmt(incT),"plus")}${inc.map(i=>`<div class="kv" style="padding-left:12px"><span class="sub">${esc(i.name)}${i.due>0.5?`, ${fmt(i.due)} still to receive`:", received"}</span><span class="sub">${fmt(i.amount)}</span></div>`).join("")}
-    ${kv("Budgeted expenses (incl. carry-in)",fmt(exB),"minus")}<div class="kv" style="padding-left:12px"><span class="sub">Spent ${fmt(exS)}, ${fmt(Math.max(0,exB-exS))} left${over?`, ${fmt(over)} over on some lines`:""}</span><span></span></div>
-    ${ivB?kv("Budgeted investments",fmt(ivB))+`<div class="kv" style="padding-left:12px"><span class="sub">Invested ${fmt(ivS)}, ${fmt(Math.max(0,ivB-ivS))} left</span><span></span></div>`:""}
-    ${unb?kv("Unbudgeted spending",fmt(unb),"minus"):""}
-    ${kv("Planned surplus (income − budgets)",sgn(planned),planned<0?"minus":"plus")}
-    ${over||unb?kv("Expected surplus after overspends",sgn(expected),expected<0?"minus":"plus"):""}
-    ${incT?kv("Planned savings rate",Math.round((incT-exB)/incT*100)+"%"):""}
-  </div>${dueT>0.5?`<p class="note">${fmt(dueT)} of this month’s income is accrued but not yet received; it already counts in your liquid net worth.</p>`:""}</section>`;
+  const other={},unb={};
+  S.txns.filter(t=>t.month===m).forEach(t=>{const g=t.tag,sg=t.dir==="out"?1:-1;
+    if(g.type==="income")other[g.head]=(other[g.head]||0)-sg*t.amt;
+    if(g.type==="head")unb[g.head]=(unb[g.head]||0)+sg*t.amt});
+  return{m,lines,inc,other,unb,partial:!cur&&!h.incomes};
+}
+function monthsIn(from,to){const out=[];let m=mKey(from);const end=mKey(to)<S.month?mKey(to):S.month;let g=0;while(m<=end&&g++<60){out.push(m);m=nextM(m)}return out}
+function accrualView(from,to){
+  const ds=monthsIn(from,to).map(planData).filter(Boolean);
+  if(!ds.length)return `<section class="card quiet" style="margin-top:16px">No monthly plan was recorded for these months.</section>`;
+  const add=(o,k,v)=>o[k]=(o[k]||0)+v,inc={},due={},oth={},L={},unb={};
+  ds.forEach(d=>{d.inc.forEach(i=>{add(inc,i.name,i.amount);add(due,i.name,i.due)});Object.entries(d.other).forEach(([k,v])=>add(oth,k,v));
+    d.lines.forEach(l=>{const k=l.kind+"|"+l.name;L[k]=L[k]||{name:l.name,kind:l.kind,avail:0,spent:0};L[k].avail+=l.avail;L[k].spent+=l.spent});Object.entries(d.unb).forEach(([k,v])=>add(unb,k,v))});
+  const sum=o=>Object.values(o).reduce((a,b)=>a+b,0),lines=Object.values(L);
+  const incT=sum(inc)+sum(oth),incDue=sum(due),incGot=incT-incDue;
+  const ex=lines.filter(l=>l.kind==="exp"),iv=lines.filter(l=>l.kind==="inv");
+  const exS=ex.reduce((a,l)=>a+l.spent,0),exYet=ex.reduce((a,l)=>a+Math.max(0,l.avail-l.spent),0),exOver=ex.reduce((a,l)=>a+Math.max(0,l.spent-l.avail),0),exB=ex.reduce((a,l)=>a+l.avail,0);
+  const U=Object.values(unb).filter(v=>v>0).reduce((a,b)=>a+b,0),totExp=exS+exYet+U;
+  const ivS=iv.reduce((a,l)=>a+l.spent,0),ivYet=iv.reduce((a,l)=>a+Math.max(0,l.avail-l.spent),0),totInv=ivS+ivYet;
+  const surplus=incT-totExp-totInv;
+  const kv=(l,v,cls="",ind=false)=>`<div class="kv"${ind?' style="padding-left:12px"':""}><span class="${ind?"muted small":""}">${l}</span><b class="${cls}${ind?" small":""}">${v}</b></div>`;
+  const lineRow=l=>{const y=Math.max(0,l.avail-l.spent),o=Math.max(0,l.spent-l.avail),w=Math.max(l.avail,l.spent)||1;
+    return `<div style="padding:9px 0;border-top:1px solid var(--line)"><div class="row2 small"><span>${esc(l.name)}</span><span class="num">${fmt(l.spent)}<span class="muted" style="font-family:Figtree,sans-serif;font-weight:500"> spent${y?`, ${fmt(y)} to go`:""}${o?`, <span class="down">${fmt(o)} over</span>`:""}</span></span></div><div class="bar" style="display:flex"><i class="${o?"downbg":"goldbg"}" style="width:${l.spent/w*100}%;border-radius:3px 0 0 3px"></i><i style="width:${y/w*100}%;background:var(--line);border-radius:0 3px 3px 0"></i></div></div>`};
+  const months=ds.map(d=>d.m),lbl=months.length>1?`${mLabel(months[0])} to ${mLabel(months[months.length-1])}`:mLabel(months[0]);
+  return `<p class="muted small" style="margin:14px 0 0">Plan basis for ${lbl}: income earned for the month and everything committed, whether paid yet or not.${ds.some(d=>d.partial)?" Months closed before this update show no income lines.":""}</p>
+  <section class="card"><div class="row2"><h2>Income</h2><span class="num big up" style="margin:0">${fmt(incT)}</span></div>
+    ${kv("Received",fmt(incGot),"",true)}${kv("Yet to receive",fmt(incDue),incDue>0.5?"gold":"",true)}
+    ${Object.entries(inc).map(([k,v])=>kv(esc(k),fmt(v))).join("")}${Object.entries(oth).filter(([,v])=>Math.round(v)).map(([k,v])=>kv(esc(k)+" (other income)",fmt(v))).join("")}</section>
+  <section class="card"><div class="row2"><h2>Expenses</h2><span class="num big down" style="margin:0">${fmt(totExp)}</span></div>
+    ${kv("Budgeted, spent",fmt(exS),"",true)}${kv("Budgeted, yet to spend",fmt(exYet),"",true)}${exOver?kv("Over budget (included in spent)",fmt(exOver),"down",true):""}${kv("Not budgeted",fmt(U),U?"down":"",true)}
+    <p class="muted small" style="margin:12px 0 2px">Budget lines · total ${fmt(exB)}</p>${ex.sort((a,b)=>Math.max(b.avail,b.spent)-Math.max(a.avail,a.spent)).map(lineRow).join("")||`<p class="muted small">No budget lines.</p>`}
+    ${U?`<p class="muted small" style="margin:12px 0 2px">Not budgeted</p>${Object.entries(unb).filter(([,v])=>v>0.5).sort((a,b)=>b[1]-a[1]).map(([k,v])=>kv(esc(k),fmt(v),"",true)).join("")}`:""}</section>
+  ${totInv?`<section class="card"><div class="row2"><h2>Investing</h2><span class="num big" style="margin:0">${fmt(totInv)}</span></div>${kv("Invested",fmt(ivS),"",true)}${kv("Yet to invest",fmt(ivYet),"",true)}</section>`:""}
+  <section class="card"><div class="row2"><h2>Left over</h2><span class="num big ${surplus<0?"down":"gold"}" style="margin:0">${sgn(surplus)}</span></div>
+    <p class="muted small" style="margin:6px 0 0">Income ${fmt(incT)} − expenses ${fmt(totExp)}${totInv?` − investing ${fmt(totInv)}`:""}</p>
+    ${incT?kv("Saved or invested, as % of income",Math.round((incT-totExp)/incT*100)+"%"):""}</section>`;
 }
 /* income counts in the month it is for, not the day it arrived */
 function incomeMonthOf(t){const g=t.tag;if(g.type==="inc"||g.type==="advance")return g.month;
@@ -591,8 +612,9 @@ function vInsights(){
   const kv=(l,v,cls="")=>`<div class="kv"><span>${l}</span><b class="${cls}">${v}</b></div>`;
   return `${seg("period",period,[["month","This month"],["last","Last month"],["q","3 months"],["fy","FY"],["custom","Custom"]])}
   ${period==="custom"?`<div style="display:flex;gap:8px;margin-top:8px"><label class="f" style="flex:1"><span>From</span><input type="date" data-range="from" value="${cFrom||from}"></label><label class="f" style="flex:1"><span>To</span><input type="date" data-range="to" value="${cTo||to}"></label></div>`:""}
-  ${period==="month"?planFor(S.month):period==="last"?planFor(prevM(S.month)):""}
-  <section><h2>${period==="month"||period==="last"?"Money in and out":esc(label)} <small>${dShort(from)} to ${dShort(to)}</small></h2><div class="list" style="padding:4px 14px">
+  ${accrualView(from,to)}
+  <details class="card" style="margin-top:22px"><summary class="strong">Cash movement, ${dShort(from)} to ${dShort(to)}</summary><p class="muted small">What actually moved through your accounts in these dates.</p>
+  <section><h2>Money in and out <small>${dShort(from)} to ${dShort(to)}</small></h2><div class="list" style="padding:4px 14px">
     ${kv("Income for this period",fmt(c.incomeT),"plus")}${kv("Spent",fmt(c.spendT),"minus")}${kv("Invested",fmt(c.invest))}
     ${kv("Saved after spending and investing",sgn(saved),saved<0?"minus":"plus")}
     ${rate!=null?kv("Savings rate (saved and invested ÷ income)",Math.round((saved+c.invest)/c.incomeT*100)+"%"):""}
@@ -603,8 +625,8 @@ function vInsights(){
   <section><h2>Where it went <small>${c.spendT?Math.round(c.unbudgeted/c.spendT*100)+"% unbudgeted":""}</small></h2><div class="list" style="padding:6px 14px">
     ${heads.length?heads.map(([h,v])=>{const bud=budOf(h),over=bud!=null&&v>bud;return `<div style="padding:8px 0;border-top:1px dashed var(--line)"><div style="display:flex;justify-content:space-between;gap:8px"><span>${esc(h)}</span><span class="${over?"minus":""}" style="font-family:Sora,sans-serif;font-weight:600">${fmt(v)}${bud!=null?`<span class="sub" style="font-family:Figtree,sans-serif;font-weight:500"> of ${fmt(bud)}</span>`:""}</span></div><div class="bar"><i style="width:${Math.max(2,v/maxH*100)}%;${over?"background:var(--minus)":S.budgets.some(b=>b.name===h)?"":"background:var(--warn)"}"></i></div></div>`}).join(""):`<div class="empty" style="padding:10px 0">No tagged spending in this period.</div>`}
   </div><p class="note"><span class="plus">━</span> budgeted lines <span style="color:var(--warn);margin-left:10px">━</span> unbudgeted heads <span class="minus" style="margin-left:10px">━</span> over budget</p></section>
+  </details>
   ${rec.length?`<section><h2>Worth budgeting</h2><div class="list">${rec.map(x=>`<button class="row" data-act="mkbudget" data-id="${esc(x.h)}" data-avg="${Math.round(x.avg)}"><span class="name"><b>${esc(x.h)}</b><span>Spent in ${x.n} of the last 3 months, about ${fmt(x.avg)} a month</span></span><span class="tag">Make a monthly line</span></button>`).join("")}</div></section>`:""}
-  ${Object.keys(c.income).length?`<section><h2>Income by source</h2><div class="list" style="padding:4px 14px">${Object.entries(c.income).sort((a,b)=>b[1]-a[1]).map(([k,v])=>kv(esc(k),fmt(v),"plus")).join("")}</div></section>`:""}
   ${emiInt+emiPr>0?`<section><h2>EMIs in this period</h2><div class="list" style="padding:4px 14px">${kv("Interest (a real cost)",fmt(emiInt),"minus")}${kv("Principal (repays your loan)",fmt(emiPr))}${kv("Spending excluding loan principal",fmt(c.spendT-emiPr))}</div><p class="note">Worked out from each loan’s schedule for EMI lines linked to a loan.</p></section>`:""}
   ${top.length?`<section><h2>Top payees</h2><div class="list" style="padding:4px 14px">${top.map(([k,v])=>kv(esc(k),fmt(v))).join("")}</div></section>`:""}
   ${vSnapshots()}`;
