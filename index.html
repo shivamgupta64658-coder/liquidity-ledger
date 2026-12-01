@@ -9,8 +9,8 @@
 <meta name="description" content="Baaki: the actual leftover. See what's truly yours once this month is settled, and your net worth.">
 <meta name="theme-color" content="#14161B">
 <link rel="manifest" href="/manifest.json">
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" href="/baaki-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" sizes="180x180" href="/baaki-icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -568,10 +568,14 @@ function planFor(m){
     ${incT?kv("Planned savings rate",Math.round((incT-exB)/incT*100)+"%"):""}
   </div>${dueT>0.5?`<p class="note">${fmt(dueT)} of this month’s income is accrued but not yet received; it already counts in your liquid net worth.</p>`:""}</section>`;
 }
+/* income counts in the month it is for, not the day it arrived */
+function incomeMonthOf(t){const g=t.tag;if(g.type==="inc"||g.type==="advance")return g.month;
+  if(g.type==="recv"&&t.dir==="in"){const i=S.incomes.find(x=>x.recvId===g.id);if(i){const d=parseD(t.date);return d.getDate()>=24?nextM(mKey(t.date)):mKey(t.date)}}return null}
+function inPeriod(t,from,to){const m=incomeMonthOf(t);if(m){const d=m+"-01";return d>=from.slice(0,8)+"01"&&d<=to}return t.date>=from&&t.date<=to}
 function vInsights(){
-  const [from,to,label]=range(),inR=t=>t.date>=from&&t.date<=to,list=S.txns.filter(inR),c=classify(list);
+  const [from,to,label]=range(),inR=t=>inPeriod(t,from,to),list=S.txns.filter(inR),c=classify(list);
   const days=Math.round((parseD(to)-parseD(from))/864e5)+1,pTo=ymd(new Date(parseD(from)-864e5)),pFrom=ymd(new Date(parseD(from)-days*864e5));
-  const prev=classify(S.txns.filter(t=>t.date>=pFrom&&t.date<=pTo));
+  const prev=classify(S.txns.filter(t=>inPeriod(t,pFrom,pTo)));
   const saved=c.incomeT-c.spendT-c.invest,rate=c.incomeT>0?saved/c.incomeT*100:null;
   const heads=Object.entries(c.spend).filter(([,v])=>Math.round(v)>0).sort((a,b)=>b[1]-a[1]),maxH=heads.length?heads[0][1]:1;
   const isMonth=period==="month"||period==="last",bm=period==="month"?S.month:prevM(S.month);
@@ -588,8 +592,8 @@ function vInsights(){
   return `${seg("period",period,[["month","This month"],["last","Last month"],["q","3 months"],["fy","FY"],["custom","Custom"]])}
   ${period==="custom"?`<div style="display:flex;gap:8px;margin-top:8px"><label class="f" style="flex:1"><span>From</span><input type="date" data-range="from" value="${cFrom||from}"></label><label class="f" style="flex:1"><span>To</span><input type="date" data-range="to" value="${cTo||to}"></label></div>`:""}
   ${period==="month"?planFor(S.month):period==="last"?planFor(prevM(S.month)):""}
-  <section><h2>${period==="month"||period==="last"?"Cash flow":esc(label)} <small>${dShort(from)} to ${dShort(to)}</small></h2><div class="list" style="padding:4px 14px">
-    ${kv("Income received",fmt(c.incomeT),"plus")}${kv("Spent",fmt(c.spendT),"minus")}${kv("Invested",fmt(c.invest))}
+  <section><h2>${period==="month"||period==="last"?"Money in and out":esc(label)} <small>${dShort(from)} to ${dShort(to)}</small></h2><div class="list" style="padding:4px 14px">
+    ${kv("Income for this period",fmt(c.incomeT),"plus")}${kv("Spent",fmt(c.spendT),"minus")}${kv("Invested",fmt(c.invest))}
     ${kv("Saved after spending and investing",sgn(saved),saved<0?"minus":"plus")}
     ${rate!=null?kv("Savings rate (saved and invested ÷ income)",Math.round((saved+c.invest)/c.incomeT*100)+"%"):""}
     ${chg!=null?kv(`Spending vs previous ${days} days`,(chg>=0?"+":"−")+Math.abs(Math.round(chg))+"%",chg>0?"minus":"plus"):""}
@@ -662,7 +666,15 @@ function renderStart(){
   document.getElementById("impBtn").onclick=importBackup;
   document.getElementById("tabs").innerHTML="";document.getElementById("fab").hidden=true;
 }
-function render(){
+function showCrash(e){
+  const v=document.getElementById("view");if(!v)return;
+  v.innerHTML=`<section class="card" style="margin-top:40px"><h2>Something went wrong on this screen</h2><p class="muted small">Your data is safe on this device. Send this line to get it fixed:</p><p class="small" style="word-break:break-word;background:var(--bg);padding:10px;border-radius:10px">${esc(String(e&&e.stack?e.stack.split("\n").slice(0,2).join(" | "):e))}</p>
+  <div class="grid2" style="margin-top:12px"><button class="btn primary" id="crHome">Go to Home</button><button class="btn" id="crBak">Export backup</button></div></section>`;
+  const h=document.getElementById("crHome");h&&(h.onclick=()=>{tab="home";history.replaceState(null,"","#home");try{renderInner()}catch(x){showCrash(x)}});
+  const k=document.getElementById("crBak");k&&(k.onclick=()=>{try{exportBackup()}catch(x){}});
+}
+function render(){try{renderInner()}catch(e){hideSplash();showCrash(e)}}
+function renderInner(){
   if(!S)return renderStart();
   S.settings=S.settings||{label:"In hand",expert:false};
   autoSnapshot();
@@ -1553,8 +1565,11 @@ function sampleState(){
 document.getElementById("fab").onclick=()=>addFlow();
 const h0=location.hash.slice(1);tab=ALIAS[h0]||(TABS.some(t=>t[0]===h0)||HIDDEN.includes(h0)||h0==="ledger"?h0:"home");
 window.addEventListener("hashchange",()=>{const k=ALIAS[location.hash.slice(1)]||location.hash.slice(1);if((TABS.some(t=>t[0]===k)||HIDDEN.includes(k)||k==="ledger")&&k!==tab&&S){tab=k;render()}});
-load();
-setTimeout(()=>{const sp=document.getElementById("splash");if(sp){sp.classList.add("out");setTimeout(()=>sp.remove(),500)}},1300);
+function hideSplash(){const sp=document.getElementById("splash");if(sp){sp.classList.add("out");setTimeout(()=>sp.remove(),500)}}
+setTimeout(hideSplash,1300);
+window.addEventListener("error",e=>{hideSplash();showCrash(e.error||e.message)});
+window.addEventListener("unhandledrejection",e=>{hideSplash()});
+try{load()}catch(e){hideSplash();showCrash(e)}
 if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 </script>
 </body>
