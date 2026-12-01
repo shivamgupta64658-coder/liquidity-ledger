@@ -564,6 +564,27 @@ function classify(list){
   r.incomeT=Object.values(r.income).reduce((a,b)=>a+b,0);r.spendT=r.budgeted+r.unbudgeted;
   return r;
 }
+function planFor(m){
+  const cur=m===S.month,h=cur?null:S.monthHistory.find(x=>x.month===m);
+  if(!cur&&!h)return "";
+  const lines=cur?S.budgets.filter(b=>!b.recoverFrom).map(b=>({name:b.name,kind:b.kind,avail:avail(b),spent:spentOf(b)})):h.lines.filter(l=>!l.recover).map(l=>({name:l.name,kind:l.kind,avail:N(l.budget)+N(l.carryIn),spent:N(l.spent)}));
+  const inc=cur?S.incomes.filter(i=>i.accrued.includes(m)).map(i=>{const r=S.receivables.find(x=>x.id===i.recvId);return{name:i.name,amount:N(i.amount),due:r?Math.max(0,rAmt(r)):0}}):(h.incomes||[]);
+  const sum=(a,f)=>a.reduce((x,y)=>x+f(y),0),ex=lines.filter(l=>l.kind==="exp"),iv=lines.filter(l=>l.kind==="inv");
+  const incT=sum(inc,i=>i.amount),dueT=sum(inc,i=>i.due),exB=sum(ex,l=>l.avail),exS=sum(ex,l=>l.spent),ivB=sum(iv,l=>l.avail),ivS=sum(iv,l=>l.spent);
+  const over=sum(ex,l=>Math.max(0,l.spent-l.avail));
+  const unb=S.txns.filter(t=>t.month===m&&t.tag.type==="head").reduce((a,t)=>a+(t.dir==="out"?t.amt:-t.amt),0);
+  const planned=incT-exB-ivB,expected=planned-over-unb;
+  const kv=(l,v,cls="")=>`<div class="kv"><span>${l}</span><b class="${cls}">${v}</b></div>`;
+  return `<section><h2>Plan for ${mLabel(m)} <small>accrual basis</small></h2><div class="list" style="padding:4px 14px">
+    ${kv("Income accrued",fmt(incT),"plus")}${inc.map(i=>`<div class="kv" style="padding-left:12px"><span class="sub">${esc(i.name)}${i.due>0.5?`, ${fmt(i.due)} still to receive`:", received"}</span><span class="sub">${fmt(i.amount)}</span></div>`).join("")}
+    ${kv("Budgeted expenses (incl. carry-in)",fmt(exB),"minus")}<div class="kv" style="padding-left:12px"><span class="sub">Spent ${fmt(exS)}, ${fmt(Math.max(0,exB-exS))} left${over?`, ${fmt(over)} over on some lines`:""}</span><span></span></div>
+    ${ivB?kv("Budgeted investments",fmt(ivB))+`<div class="kv" style="padding-left:12px"><span class="sub">Invested ${fmt(ivS)}, ${fmt(Math.max(0,ivB-ivS))} left</span><span></span></div>`:""}
+    ${unb?kv("Unbudgeted spending",fmt(unb),"minus"):""}
+    ${kv("Planned surplus (income − budgets)",sgn(planned),planned<0?"minus":"plus")}
+    ${over||unb?kv("Expected surplus after overspends",sgn(expected),expected<0?"minus":"plus"):""}
+    ${incT?kv("Planned savings rate",Math.round((incT-exB)/incT*100)+"%"):""}
+  </div>${dueT>0.5?`<p class="note">${fmt(dueT)} of this month’s income is accrued but not yet received; it already counts in your liquid net worth.</p>`:""}</section>`;
+}
 function vInsights(){
   const [from,to,label]=range(),inR=t=>t.date>=from&&t.date<=to,list=S.txns.filter(inR),c=classify(list);
   const days=Math.round((parseD(to)-parseD(from))/864e5)+1,pTo=ymd(new Date(parseD(from)-864e5)),pFrom=ymd(new Date(parseD(from)-days*864e5));
@@ -583,7 +604,8 @@ function vInsights(){
   const kv=(l,v,cls="")=>`<div class="kv"><span>${l}</span><b class="${cls}">${v}</b></div>`;
   return `${seg("period",period,[["month","This month"],["last","Last month"],["q","3 months"],["fy","FY"],["custom","Custom"]])}
   ${period==="custom"?`<div style="display:flex;gap:8px;margin-top:8px"><label class="f" style="flex:1"><span>From</span><input type="date" data-range="from" value="${cFrom||from}"></label><label class="f" style="flex:1"><span>To</span><input type="date" data-range="to" value="${cTo||to}"></label></div>`:""}
-  <section><h2>${esc(label)} <small>${dShort(from)} to ${dShort(to)}</small></h2><div class="list" style="padding:4px 14px">
+  ${period==="month"?planFor(S.month):period==="last"?planFor(prevM(S.month)):""}
+  <section><h2>${period==="month"||period==="last"?"Cash flow":esc(label)} <small>${dShort(from)} to ${dShort(to)}</small></h2><div class="list" style="padding:4px 14px">
     ${kv("Income received",fmt(c.incomeT),"plus")}${kv("Spent",fmt(c.spendT),"minus")}${kv("Invested",fmt(c.invest))}
     ${kv("Saved after spending and investing",sgn(saved),saved<0?"minus":"plus")}
     ${rate!=null?kv("Savings rate (saved and invested ÷ income)",Math.round((saved+c.invest)/c.incomeT*100)+"%"):""}
@@ -930,7 +952,7 @@ function newMonth(){
   const pre=S.receivables.filter(r=>r.kind==="prepaid"&&r.budgetId&&rAmt(r)>0);
   if(!confirm(`Close ${mLabel(S.month)} and start ${mLabel(target)}?\n\nCarry-over lines move ${pm(preview)} into the new month; other lines reset. Monthly income is accrued for ${mLabel(target)}, early receipts are applied${pre.length?`, and ${pre.length} prepaid${pre.length>1?"s are":" is"} written off into ${pre.length>1?"their":"its"} line`:""}.`))return;
   withHist(`Started ${mLabel(target)}`,()=>{
-    S.monthHistory.push({month:S.month,lines:S.budgets.map(b=>({id:b.id,name:b.name,kind:b.kind,budget:N(b.budget),carryIn:N(b.carryIn),spent:spentOf(b)}))});
+    S.monthHistory.push({month:S.month,lines:S.budgets.map(b=>({id:b.id,name:b.name,kind:b.kind,budget:N(b.budget),carryIn:N(b.carryIn),spent:spentOf(b),recover:!!b.recoverFrom})),incomes:S.incomes.filter(i=>i.accrued.includes(S.month)).map(i=>{const r=S.receivables.find(x=>x.id===i.recvId);return{name:i.name,amount:N(i.amount),due:r?Math.max(0,rAmt(r)):0}})});
     if(S.monthHistory.length>60)S.monthHistory=S.monthHistory.slice(-60);
     S.budgets.forEach(b=>{b.carryIn=b.carryOn?left(b):0});
     S.month=target;S.incomes.forEach(i=>accrue(i,target));
