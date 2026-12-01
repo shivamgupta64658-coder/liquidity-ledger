@@ -266,6 +266,7 @@ function totals(){
   const incR=new Set(S.incomes.map(i=>i.recvId).filter(Boolean));
   const accrued=sum(S.receivables.filter(r=>incR.has(r.id)),rAmt);
   const recvNow=sum(S.receivables.filter(r=>r.basis==="now"&&!incR.has(r.id)),rAmt);
+  const recvLT=sum(S.receivables.filter(r=>r.basis==="lt"&&!incR.has(r.id)),rAmt);
   const recvProj=sum(S.receivables.filter(r=>r.basis==="projected"&&!incR.has(r.id)),rAmt);
   const advance=sum(S.incomes,i=>(i.advances||[]).reduce((a,v)=>a+N(v.amt),0));
   const pay=sum(S.payables,owed);
@@ -273,11 +274,11 @@ function totals(){
   const inv=sum(S.budgets.filter(b=>b.kind==="inv"),b=>Math.max(0,left(b)));
   const liqHold=sum(S.holdings.filter(h=>h.liquid),h=>N(h.value));
   const od=sum(S.loans.filter(isOD),L=>N(L.used));
-  const liquid=bank+recvNow+accrued+liqHold-pay-exp-inv-advance-od;
+  const liquid=bank+recvNow+accrued+liqHold-pay-exp-inv-advance;
   const ltInv=sum(S.holdings.filter(h=>!h.liquid),h=>N(h.value));
   const prop=sum(S.properties,propVal);
   const loans=sum(S.loans.filter(L=>!isOD(L)),loanBal);
-  return{bank,recvNow,accrued,advance,od,recvProj,pay,exp,inv,liqHold,liquid,projected:liquid+recvProj,ltInv,prop,loans,total:liquid+ltInv+prop-loans};
+  return{bank,recvNow,recvLT,accrued,advance,od,recvProj,pay,exp,inv,liqHold,liquid,projected:liquid+recvProj,ltInv,prop,loans,total:liquid+ltInv+prop+recvLT-loans-od};
 }
 const breather=()=>S.budgets.filter(b=>b.carryOn).reduce((a,b)=>a+N(b.carryIn),0);
 
@@ -417,9 +418,9 @@ function render(){
     <div class="eq">${isL?`
       <span class="op"></span><button class="lbl" data-go="home">In bank and cash</button><span class="val">${fmt(t.bank)}</span>
       ${eqLine("+","To receive","dues",t.recvNow)}${t.accrued?eqLine("+","Income accrued, not yet received","monthly",t.accrued):""}${t.liqHold?eqLine("+","Liquid investments","wealth",t.liqHold):""}
-      ${eqLine("−","Card and other dues","dues",t.pay)}${t.od?eqLine("−","Overdraft used","wealth",t.od):""}${eqLine("−","Still to spend this month","monthly",t.exp)}${eqLine("−","Still to invest this month","monthly",t.inv)}${t.advance?eqLine("−","Income received in advance","monthly",t.advance):""}`:`
+      ${eqLine("−","Card and other dues","dues",t.pay)}${eqLine("−","Still to spend this month","monthly",t.exp)}${eqLine("−","Still to invest this month","monthly",t.inv)}${t.advance?eqLine("−","Income received in advance","monthly",t.advance):""}`:`
       <span class="op"></span><button class="lbl" data-hm="liquid">Liquid net worth</button><span class="val">${sgn(t.liquid)}</span>
-      ${eqLine("+","Investments","wealth",t.ltInv)}${eqLine("+","Property and assets","wealth",t.prop)}${eqLine("−","Loans outstanding","wealth",t.loans)}`}
+      ${eqLine("+","Investments","wealth",t.ltInv)}${eqLine("+","Property and assets","wealth",t.prop)}${t.recvLT?eqLine("+","Long-term receivables","dues",t.recvLT):""}${eqLine("−","Loans outstanding","wealth",t.loans)}${t.od?eqLine("−","Overdraft used","wealth",t.od):""}`}
     </div>`;
   document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{if(b.dataset.go==="dues")duesMode=b.textContent.startsWith("To receive")?"receive":"pay";go(b.dataset.go)});
   document.querySelectorAll("[data-hm]").forEach(b=>b.onclick=()=>{heroMode=b.dataset.hm;render()});
@@ -507,7 +508,7 @@ function recvRow(r){const sub=[r.note,r.entries.length>1?r.entries.length+" entr
   return `<button class="row ${r.basis==="off"?"off":""} ${rAmt(r)?"":"zero"}" data-act="recv" data-id="${r.id}"><span class="name"><b>${esc(r.name)}</b>${sub?`<span>${sub}</span>`:""}</span><span class="amt plus">${fmt(rAmt(r))}</span></button>`}
 function vDues(){
   const t=totals(),incomeR=new Set(S.incomes.map(i=>i.recvId));
-  const head=seg("duesMode",duesMode,[["receive",`To receive ${fmt(t.recvNow+t.accrued+t.recvProj)}`],["pay",`To pay ${fmt(t.pay)}`]]);
+  const head=seg("duesMode",duesMode,[["receive",`To receive ${fmt(t.recvNow+t.accrued+t.recvProj+t.recvLT)}`],["pay",`To pay ${fmt(t.pay)}`]]);
   if(duesMode==="pay"){
     const live=S.payables.filter(p=>Math.round(owed(p))!==0).sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999")),zero=S.payables.filter(p=>Math.round(owed(p))===0);
     const cards=S.payables.filter(p=>p.kind==="card"&&N(p.limit)>0),L=cards.reduce((a,p)=>a+N(p.limit),0),U=cards.reduce((a,p)=>a+owed(p),0);
@@ -522,7 +523,8 @@ function vDues(){
   return `${head}${grp(people.filter(r=>r.basis==="now"),"People and deposits","")}
   ${grp(S.receivables.filter(r=>incomeR.has(r.id)),"Accrued income","Counted in liquid net worth from the day it accrues; receiving it just moves it into your bank.")}
   ${grp(S.receivables.filter(r=>r.kind==="prepaid"),"Prepaid expenses","Written off into the linked monthly line each time you start a month.")}
-  ${grp(people.filter(r=>r.basis!=="now"),"Not counted now","Tracked but left out of liquid net worth.")}
+  ${grp(people.filter(r=>r.basis==="lt"),"Long-term","Counted in total net worth only, like the overdraft principal held for someone.")}
+  ${grp(people.filter(r=>r.basis==="projected"||r.basis==="off"),"Not counted now","Tracked but left out of liquid net worth.")}
   <section><div class="list"><button class="row addrow" data-act="recv">Add receivable or prepaid</button></div></section>`;
 }
 function budgetRows(kind,rec){
@@ -660,7 +662,7 @@ function vWealth(){
     <button class="row addrow" data-act="cas">Import mutual funds from CAS</button><button class="row addrow" data-act="hold">Add investment</button></div></section>
   <section><h2>Property and assets <small>${fmt(t.prop)}</small></h2><div class="list">${props||`<div class="empty">Add your home, land, car or gold.</div>`}<button class="row addrow" data-act="prop">Add property or asset</button></div></section>
   <section><h2>Loans <small>${fmt(t.loans)} outstanding</small></h2><div class="list">${loans||`<div class="empty">Add home, car or personal loans. Outstanding updates by itself on each EMI date.</div>`}<button class="row addrow" data-act="loan">Add loan</button></div></section>
-  <section><h2>Overdraft <small>${fmt(t.od)} used</small></h2><div class="list">${odRows||`<div class="empty">Add an overdraft facility. The amount used counts against your liquid net worth; available limit is shown but isn’t money you own.</div>`}<button class="row addrow" data-act="od">Add overdraft</button></div></section>`;
+  <section><h2>Overdraft <small>${fmt(t.od)} used</small></h2><div class="list">${odRows||`<div class="empty">Add an overdraft facility. The amount used counts in total net worth as a loan; available limit is shown but isn’t money you own.</div>`}<button class="row addrow" data-act="od">Add overdraft</button></div></section>`;
 }
 
 
@@ -757,7 +759,7 @@ function editAccount(id){
     a&&($("del").onclick=()=>confirmDel(a.name,()=>S.accounts=S.accounts.filter(x=>x!==a)));
   });
 }
-const BASIS=[["now","Count now"],["projected","Projected month-end only"],["off","Don’t count"]];
+const BASIS=[["now","Count now (liquid)"],["lt","Long-term (total net worth only)"],["projected","Projected month-end only"],["off","Don’t count"]];
 function editRecv(id){
   const r=S.receivables.find(x=>x.id===id),lines=S.budgets.filter(b=>b.kind==="exp").map(b=>[b.id,b.name]);
   if(!r)return open(`<h3>Add receivable or prepaid</h3>${sel("ty","Type",[["person","Someone owes me (a person, a deposit, a claim)"],["prepaid","Prepaid expense (gym, Fastag, insurance)"]],"person")}
@@ -1080,13 +1082,13 @@ function editOD(id){
     ${L?`<div class="kv"><span>Limit today</span><b>${fmt(odLimit(L))}</b></div><div class="kv"><span>Used</span><b>${fmt(L.used)}</b></div><div class="kv"><span>Available</span><b class="${odLimit(L)-N(L.used)<0?"minus":""}">${sgn(odLimit(L)-N(L.used))}</b></div><div class="kv"><span>Interest this month (estimate)</span><b>${fmt(est)}</b></div>`:""}
     ${field("n","Name",L?.name||"")}${field("u","Amount used today",L?N(L.used):"","number","amount")}${field("lm","Current limit",L?N(L.limit):"","number")}${field("r","Interest rate (% a year)",L?.rate||"","number")}
     ${sel("ob","On behalf of",[["","Nobody, it’s mine"],...people.map(r=>[r.id,r.name]),["__new","Someone new…"]],L?.onBehalf||"")}<div id="obNewW" hidden>${field("obNew","Their name","")}</div>
-    ${!L?chk("addR","Add the amount used to their receivable now (they owe it to you)",true):""}
+    ${!L?chk("addR","Record the amount used as owed by them (a long-term receivable)",true):L.onBehalf&&!L.principalRecv?chk("mvR",`Move ${fmt(L.used)} from their liquid receivable to a long-term principal receivable`,true):""}
     ${sel("il","Monthly interest line (paid from your savings)",[["__new","Create a new line"],...S.budgets.filter(b=>b.kind==="exp").map(b=>[b.id,"Use "+b.name]),["","No interest line"]],line?line.id:"__new")}
     <button class="btn" id="imp" style="width:100%;margin-top:6px">Import Bajaj Flexi repayment schedule (PDF)</button>${field("pw","PDF password, if it has one","","text")}<div id="impRes"></div>
     ${L?`<h3 style="margin-top:16px">Limit schedule</h3><p class="note" style="margin-top:0">From your bank’s schedule: the date each new limit applies.</p>
     <div class="entries">${sched.map((x,i)=>`<div><span>${dLong(x.date)}</span><span>${fmt(x.limit)} <button class="btn" data-rm="${i}" style="padding:2px 8px;margin-left:6px">×</button></span></div>`).join("")||`<p class="note">No steps added yet.</p>`}</div>
     <div style="display:flex;gap:8px">${field("sd","From date","","date")}${field("sl","New limit","","number")}</div><button class="btn" id="addSt" style="width:100%">Add limit step</button>`:""}
-    <p class="note">To use or repay it: Add → Paid or Received with the overdraft as the account; or tag a savings payment “Repays ${esc(L?.name||"the overdraft")}”.</p>
+    <p class="note">The amount used is a loan in total net worth. If it’s held for someone, their principal sits in a matching long-term receivable, so neither touches your liquid net worth; interest you pay and recover stays in liquid. To repay: tag a savings payment “Repays ${esc(L?.name||"the overdraft")}”. When they repay principal to you, receive it against their principal receivable.</p>
     <div class="btns">${L?`<button class="btn danger" id="del">Remove</button>`:""}<button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">Save</button></div>`,()=>{
     const ob=$("ob");ob.onchange=()=>$("obNewW").hidden=ob.value!=="__new";let imp=null;
     $("imp").onclick=()=>{const inp=document.createElement("input");inp.type="file";inp.accept="application/pdf,.pdf";inp.onchange=async()=>{const f=inp.files[0];if(!f)return;$("impRes").innerHTML=`<p class="note">Reading ${esc(f.name)}…</p>`;
@@ -1098,8 +1100,10 @@ function editOD(id){
       if(rid==="__new"){const nn=val("obNew").trim();if(!nn){alert("Enter their name.");return}const r={id:uid(),name:nn,note:"",basis:"now",entries:[]};S.receivables.push(r);rid=r.id}
       const u=num("u");let X=L;
       if(L){const d=u-N(L.used);Object.assign(L,{name:n,limit:num("lm"),rate:num("r"),onBehalf:rid});if(Math.abs(d)>=0.01)adjTxn(`Correction, ${n}`,[{t:"l:"+L.id+":used",d}],today(),{dir:d>0?"out":"in"})}
-      else{X={id:uid(),kind:"od",name:n,used:u,limit:num("lm"),rate:num("r"),onBehalf:rid,limitSchedule:[]};S.loans.push(X);
-        if(rid&&$("addR")?.checked&&u>0)adjTxn(`${n} used for ${(S.receivables.find(r=>r.id===rid)||{}).name}`,[{t:"r:"+rid,d:u}],today(),{dir:"out"})}
+      else{X={id:uid(),kind:"od",name:n,used:u,limit:num("lm"),rate:num("r"),onBehalf:rid,limitSchedule:[]};S.loans.push(X)}
+      if(rid&&!X.principalRecv){const who=(S.receivables.find(r=>r.id===rid)||{}).name||"Them";const pr={id:uid(),name:`${who}, ${n} principal`,note:"Long-term, held for them",basis:"lt",entries:[]};S.receivables.push(pr);X.principalRecv=pr.id;
+        if(!L&&$("addR")?.checked&&u>0)adjTxn(`${n} used for ${who}`,[{t:"r:"+pr.id,d:u}],today(),{dir:"out"});
+        if(L&&$("mvR")?.checked&&N(X.used)>0)adjTxn(`Moved ${n} principal to long-term`,[{t:"r:"+rid,d:-N(X.used)},{t:"r:"+pr.id,d:N(X.used)}],today(),{amt:N(X.used)})}
       if(imp){X.limitSchedule=imp.schedule;X.principalFrom=imp.principalFrom;X.emiDay=imp.emiDay}
       const want=val("il"),est=imp&&imp.nextInterest?imp.nextInterest:Math.round(N(X.used)*N(X.rate)/1200);
       S.budgets.forEach(b=>{if(b.odId===X.id&&b.id!==want)b.odId=null});
