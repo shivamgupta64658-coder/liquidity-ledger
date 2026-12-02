@@ -811,7 +811,7 @@ function vNetWorth(){
 }
 
 /* ---------- Inbox ---------- */
-function suggestFor(t){const x={text:(t.sms||t.note||"").toLowerCase(),merchant:t.note||"",dir:t.dir,amt:t.amt,last4:t.l4||""};const g=guessTag(x);return g==="u"?"":g}
+function suggestFor(t){if(t.pairCard&&S.payables.some(p=>p.id===t.pairCard))return"c:"+t.pairCard;const x={text:(t.sms||t.note||"").toLowerCase(),merchant:t.note||"",dir:t.dir,amt:t.amt,last4:t.l4||""};const g=guessTag(x);return g==="u"?"":g}
 function vInbox(){
   const list=S.txns.filter(x=>x.tag.type==="untagged").sort((a,b)=>b.date.localeCompare(a.date));
   const withS=list.filter(t=>suggestFor(t)).length,ps=(S.pendingStmts||[]).filter(x=>srcObj(x.src).o);
@@ -887,7 +887,7 @@ function vAccounts(){
   const r=(act,id,name,sub,amt,cls="",bar="")=>`<button class="prow" data-act="${act}" data-id="${id}"><span class="grow"><b>${esc(name)}</b><span class="muted small">${sub}</span>${bar}</span><span class="num ${cls}">${amt}</span></button>`;
   const cardRow=p=>{const b=N(p.billed),u=N(p.unbilled),lim=N(p.limit),use=lim?(b+u)/lim*100:null;
     const sub=[b?`${fmt(b)} due${p.due?" "+dShort(p.due):""}`:"",u?`${fmt(u)} this cycle`:"",!b&&!u?"Nothing owed":""].filter(Boolean).join(", ");
-    return r("pay",p.id,nm(p),sub,fmt(b+u),b&&p.due&&daysTo(p.due)<=5?"down":"",lim?`<span class="bar"><i class="${use>30?"goldbg":"upbg"}" style="width:${Math.min(100,use)}%"></i></span>`:"")};
+    return r("cardh",p.id,nm(p),sub,fmt(b+u),b&&p.due&&daysTo(p.due)<=5?"down":"",lim?`<span class="bar"><i class="${use>30?"goldbg":"upbg"}" style="width:${Math.min(100,use)}%"></i></span>`:"")};
   const loanRow=L=>{if(isOD(L)){const lim=odLimit(L),u=N(L.used),who=S.receivables.find(x=>x.id===L.onBehalf);return r("loan",L.id,L.name,`${who?"For "+esc(pName(who))+", ":""}${sgn(lim-u)} available`,fmt(u),u>lim?"down":"",`<span class="bar"><i class="${u>lim?"downbg":"upbg"}" style="width:${lim?Math.min(100,u/lim*100):0}%"></i></span>`)}
     const a=loanAhead(L);return r("loan",L.id,L.name,a.stuck?"EMI doesn’t cover interest":`${fmt(L.emi)} EMI, ${a.rows.length} left`,fmt(loanBal(L)))};
   const hg={anytime:[],locked:[],retire:[]};S.holdings.forEach(h=>hg[holdGroup(h)].push(h));
@@ -1052,7 +1052,7 @@ function act(kind,id,ds){
   ({acct:()=>editAccount(id),recv:()=>editRecv(id),pay:()=>editPay(id),budget:()=>editBudget(id,ds.kind),income:()=>editIncome(id),
     tx:()=>editTxn(id),add:()=>addFlow(),sms:importSMS,stmt:()=>confirmStmt(id),showzeros:showZeros,newmonth:newMonth,
     snap:snapSheet,snapitem:()=>snapItem(id),goto:()=>go(id),undo:()=>{const i=+id,n=hist.length-i;if(confirm(n>1?`Undo “${hist[i].label}” and the ${n-1} later action${n>2?"s":""}?`:`Undo “${hist[i].label}”?`))undoTo(i)},
-    untagged:()=>go("inbox"),settings:settingsSheet,stmtok:()=>{const x=(S.pendingStmts||[]).find(y=>y.id===id),p=x&&srcObj(x.src).o;if(!p)return;withHist(`Updated ${p.name} bill`,()=>{setBill(p,x.amt,x.due,stmtDate(p)||today());S.pendingStmts=S.pendingStmts.filter(y=>y!==x)})},
+    untagged:()=>go("inbox"),settings:settingsSheet,cardh:()=>cardSheet(id),stmtok:()=>{const x=(S.pendingStmts||[]).find(y=>y.id===id),p=x&&srcObj(x.src).o;if(!p)return;withHist(`Updated ${p.name} bill`,()=>{setBill(p,x.amt,x.due,stmtDate(p)||today());S.pendingStmts=S.pendingStmts.filter(y=>y!==x)})},
     stmtskip:()=>withHist("Ignored a bill message",()=>{S.pendingStmts=(S.pendingStmts||[]).filter(y=>y.id!==id)}),exitdemo:exitDemo,person:()=>personSheet(id),confirmall:confirmAll,more:()=>{ledLimit+=100;render()},
     mkbudget:()=>withHist(`Made ${id} a monthly line`,()=>S.budgets.push({id:uid(),kind:"exp",name:id,budget:N(ds.avg),carryOn:true,carryIn:0})),
     hold:()=>editHolding(id),cas:importCAS,prop:()=>editProp(id),loan:()=>{const L=S.loans.find(x=>x.id===id);isOD(L)?editOD(id):editLoan(id)},od:()=>editOD(),import:importBackup,export:exportBackup,
@@ -1172,6 +1172,42 @@ function editPay(id){
   });
 }
 
+/* ---------- a card's own page: summary and full history ---------- */
+function cardEvents(p){
+  const key="p:"+p.id,touches=t=>(t.deltas||[]).some(x=>String(x.t).startsWith(key+":"));
+  S.txns.forEach(t=>{if(!t.stmt&&t.adjust&&/statement$/.test(t.note||"")&&touches(t)){const du=(t.deltas.find(x=>x.t===key+":unbilled")||{}).d||0;t.stmt={card:p.id,bill:t.amt,due:null,moved:Math.max(0,-N(du)),carried:0}}});
+  const list=S.txns.filter(t=>Math.abs(txEffect(t,key))>0.004||(t.stmt&&t.stmt.card===p.id)||touches(t));
+  list.sort((a,b)=>a.date.localeCompare(b.date)||N(a.created)-N(b.created));
+  let run=owed(p)-list.reduce((a,t)=>a+txEffect(t,key),0);
+  const ev=list.map(t=>{const e=txEffect(t,key);run+=e;let title,sub,kind;
+    if(t.stmt){title=`Bill of ${fmt(t.stmt.bill)}${t.stmt.due?`, due ${dShort(t.stmt.due)}`:""}`;sub=`${fmt(t.stmt.moved)} moved from unbilled to billed${t.stmt.carried>0.5?`, ${fmt(t.stmt.carried)} was still unpaid from before`:""}`;kind="bill"}
+    else if(t.tag.type==="contra"&&t.tag.card===p.id){const sp=t.split||{b:t.amt,u:0};title=`Paid ${fmt(t.amt)}`;sub=`From ${srcName(t.src)}${sp.b>0.5?`, ${fmt(sp.b)} off the bill`:""}${sp.u>0.5?`, ${fmt(sp.u)} off unbilled`:""}`;kind="pay"}
+    else if(t.src===key&&t.dir==="out"){title=t.note||tagLabel(t);sub=`Spent, ${tagLabel(t)}. Added to unbilled`;kind="spend"}
+    else if(t.src===key&&t.dir==="in"){const sp=t.srcSplit||{b:0,u:t.amt};title=t.note||tagLabel(t);sub=`${tagLabel(t)}, ${sp.b>0.5?`${fmt(sp.b)} off the bill`:""}${sp.b>0.5&&sp.u>0.5?", ":""}${sp.u>0.5?`${fmt(sp.u)} off unbilled`:""}`;kind="credit"}
+    else{title=t.note||"Correction";sub="Amounts edited directly";kind="adj"}
+    return{t,date:t.date,title,sub,e,run,kind}});
+  return ev.reverse();
+}
+function cardSheet(id){
+  const p=S.payables.find(x=>x.id===id);if(!p)return;if(p.kind!=="card")return editPay(id);
+  const b=N(p.billed),u=N(p.unbilled),lim=N(p.limit),ev=cardEvents(p),d=p.due?daysTo(p.due):null;
+  const nextStmt=p.stmtDay?(()=>{const t=parseD(today());let x=addMonths(t,0,+p.stmtDay);if(x<=t)x=addMonths(t,1,+p.stmtDay);return ymd(x)})():null;
+  const icon={bill:"cal",pay:"check",spend:"card",credit:"plus",adj:"gear"};
+  let last="",rows="";
+  ev.slice(0,80).forEach(x=>{if(x.date.slice(0,7)!==last){last=x.date.slice(0,7);rows+=`<p class="muted small sublabel" style="margin-top:14px">${mLabel(last)}</p>`}
+    rows+=`<button class="prow" data-tx="${x.t.id}"><span class="${x.kind==="pay"||x.kind==="credit"?"up":x.kind==="bill"?"gold":"muted"}">${svg(icon[x.kind],18)}</span><span class="grow"><b>${esc(x.title)}</b><span class="muted small">${dShort(x.date)}, ${esc(x.sub)}</span></span><span class="end"><span class="num ${x.e<0?"up":x.e>0?"down":"muted"}">${x.kind==="bill"?"":x.e<0?"−"+fmt(-x.e):"+"+fmt(x.e)}</span><span class="muted small">owed ${fmt(x.run)}</span></span></button>`});
+  open(`<h3>${esc(nm(p))}</h3>
+    <div class="duo" style="margin-top:4px"><div class="card" style="background:var(--bg)"><p class="muted small">Billed${p.due&&b>0.5?`, due ${dShort(p.due)}`:""}</p><p class="num big ${b>0.5&&d!=null&&d<=5?"down":""}">${fmt(b)}</p></div><div class="card" style="background:var(--bg)"><p class="muted small">Unbilled${nextStmt?`, bills ${dShort(nextStmt)}`:""}</p><p class="num big">${fmt(u)}</p></div></div>
+    ${lim?`<p class="muted small" style="margin:10px 0 0">${fmt(lim-b-u)} available of ${fmt(lim)} limit</p><span class="bar"><i class="${(b+u)/lim>0.3?"goldbg":"upbg"}" style="width:${Math.min(100,(b+u)/lim*100)}%"></i></span>`:""}
+    <div class="grid2" style="margin-top:14px"><button class="btn primary" id="cp" ${b+u>0.5?"":"disabled"}>Pay this card</button><button class="btn" id="ce">Card details</button></div>
+    <h3 style="margin-top:20px;font-size:1rem">History</h3>
+    ${rows||`<p class="muted small">Spends, bills and payments on this card will show here.</p>`}
+    <div class="btns"><button class="btn" data-close>Close</button></div>`,()=>{
+    $("cp").onclick=()=>payNow(p);$("ce").onclick=()=>editPay(p.id);
+    sheet.querySelectorAll("[data-tx]").forEach(el=>el.onclick=()=>editTxn(el.dataset.tx));
+  });
+}
+
 /* ---------- card paid less than its bill ---------- */
 function gapLineOpts(){const ex=S.budgets.filter(b=>b.kind==="exp"&&!b.recoverFrom);return `${ex.length?`<optgroup label="Your plan">${ex.map(b=>`<option value="b:${b.id}">${esc(b.name)}</option>`).join("")}</optgroup>`:""}<optgroup label="Not in the plan">${S.heads.out.map(h=>`<option value="h:${esc(h)}">${esc(h)}</option>`).join("")}</optgroup>`}
 function gapUI(box,p,a){
@@ -1225,7 +1261,9 @@ function confirmStmt(id){
   });
 }
 function setBill(p,a,due,sd){const tot=N(p.billed)+N(p.unbilled),nb=a,nu=Math.max(0,tot-a);
-  adjTxn(`${p.name} statement`,[{t:`p:${p.id}:billed`,d:nb-N(p.billed)},{t:`p:${p.id}:unbilled`,d:nu-N(p.unbilled)}],sd||today(),{amt:a,dir:"out"});
+  const prevB=N(p.billed),prevU=N(p.unbilled);
+  const x=adjTxn(`${p.name} statement`,[{t:`p:${p.id}:billed`,d:nb-prevB},{t:`p:${p.id}:unbilled`,d:nu-prevU}],sd||today(),{amt:a,dir:"out"});
+  x.stmt={card:p.id,bill:a,due:due||null,moved:Math.max(0,prevU-nu),carried:prevB};
   if(due)p.due=due;p.lastStmt=sd||stmtDate(p)||today()}
 function showZeros(){
   const z=S.payables.filter(p=>Math.round(owed(p))===0);
@@ -1608,6 +1646,10 @@ function importSMS(){
     $("read").onclick=()=>review(val("paste"));
   });
 }
+/* a card bill paid from your bank arrives as two messages: one debit, one card credit. Keep only the bank side. */
+const isCardCredit=x=>x.dir==="in"&&String(x.src).startsWith("p:")&&/payment|paid|received/i.test(x.text||x.sms||"");
+const nearDays=(a,b)=>Math.abs((parseD(a)-parseD(b))/864e5)<=3;
+function pairWith(x,list){return list.find(y=>!y.paired&&y!==x&&Math.abs(N(y.amt)-N(x.amt))<0.5&&nearDays(y.date,x.date)&&(isCardCredit(x)?y.dir==="out"&&String(y.src).startsWith("a:"):isCardCredit(y)))}
 function review(raw){
   const seen=new Set(S.smsSeen),stmts=[],res=[],skipped=[];
   for(const {ts,text} of smsSplit(raw)){
@@ -1616,15 +1658,18 @@ function review(raw){
     if(st){const src=matchSrc(st.last4);if(src.startsWith("p:")){stmts.push({...st,h,src,text:t});continue}}
     const one=parseSMS(t);if(one.res.length){const x=one.res[0];if(!smsDate(t))x.date=smsDate(ts)||x.date;x.dir=x.dir==="debit"?"out":"in";res.push(x)}else skipped.push(t);
   }
-  const fresh=res.filter(x=>!x.dupe),dupes=res.length-fresh.length,box=$("res");
-  if(!fresh.length&&!stmts.length){box.innerHTML=`<div class="warnbox">${dupes?`All ${dupes} transactions were already imported or skipped earlier. `:"No bank transactions found. "}${skipped.length?`${skipped.length} other messages (OTPs, offers, reminders) were skipped.`:""}</div>`;return}
+  const all=res.filter(x=>!x.dupe),dupes=res.length-all.length,box=$("res");
+  all.forEach(x=>x.src=matchSrc(x.last4));
+  let matched=0;all.filter(isCardCredit).forEach(c=>{const d=pairWith(c,all);if(d){d.pairCard=c.src.slice(2);c.paired=true;matched++}});
+  const fresh=all.filter(x=>!x.paired);
+  if(!fresh.length&&!stmts.length&&!matched){box.innerHTML=`<div class="warnbox">${dupes?`All ${dupes} transactions were already imported or skipped earlier. `:"No bank transactions found. "}${skipped.length?`${skipped.length} other messages (OTPs, offers, reminders) were skipped.`:""}</div>`;return}
   const srcOpts=cur=>`<option value="">Choose account or card</option><optgroup label="Bank and cash">${S.accounts.map(a=>`<option value="a:${a.id}" ${cur==="a:"+a.id?"selected":""}>${esc(nm(a))}</option>`).join("")}</optgroup>${S.payables.length?`<optgroup label="Cards">${S.payables.map(p=>`<option value="p:${p.id}" ${cur==="p:"+p.id?"selected":""}>${esc(nm(p))}</option>`).join("")}</optgroup>`:""}`;
   box.innerHTML=`<h3 style="margin-top:16px">${fresh.length} new transaction${fresh.length===1?"":"s"}${stmts.length?`, ${stmts.length} card statement${stmts.length>1?"s":""}`:""}</h3>
-    <p class="note">${[dupes?`${dupes} already imported`:"",skipped.length?`${skipped.length} non-transaction messages skipped`:""].filter(Boolean).map(x=>x+". ").join("")}They go to your Inbox to review; nothing is tagged until you confirm it there.</p>
+    <p class="note">${[dupes?`${dupes} already imported`:"",skipped.length?`${skipped.length} non-transaction messages skipped`:""].filter(Boolean).map(x=>x+". ").join("")}${matched?`${matched} card bill payment${matched>1?"s":""} matched across your bank and card, kept once. `:""}They go to your Inbox to review; nothing is tagged until you confirm it there.</p>
     ${stmts.map((s,i)=>`<div class="pick"><span class="name"><b>${esc(srcName(s.src))} statement</b><br><span class="sub">Bill of ${fmt(s.amt)}${s.due?`, due ${dShort(s.due)}`:""}: goes to your Inbox to confirm</span></span></div>`).join("")}
-    ${fresh.map((x,i)=>{const src=matchSrc(x.last4),cardPay=x.dir==="in"&&src.startsWith("p:")&&/payment/i.test(x.text);
+    ${fresh.map((x,i)=>{const src=x.src,pc=x.pairCard&&S.payables.find(p=>p.id===x.pairCard);
       return `<div class="smsItem" data-i="${i}" style="border-top:1px dashed var(--line);padding:10px 0">
-      <label class="pick" style="border:0;padding:0"><input type="checkbox" data-k="on" ${cardPay?"":"checked"}><span class="name"><b>${esc(x.merchant||(x.dir==="out"?"Payment":"Credit"))}</b><br><span class="sub">${dShort(x.date)}${x.last4?`, ending ${esc(x.last4)}`:""}${!src&&x.last4?", no matching account":""}${cardPay?", card side of a bill payment: untick if you import the bank debit too":""}</span></span><span class="amt ${x.dir==="out"?"minus":"plus"}">${x.dir==="out"?"−":"+"}${fmt(x.amt)}</span></label>
+      <label class="pick" style="border:0;padding:0"><input type="checkbox" data-k="on" checked><span class="name"><b>${esc(x.merchant||(x.dir==="out"?"Payment":"Credit"))}</b><br><span class="sub">${dShort(x.date)}${x.last4?`, ending ${esc(x.last4)}`:""}${!src&&x.last4?", no matching account":""}${pc?`, card bill payment to ${esc(nm(pc))}`:""}</span></span><span class="amt ${x.dir==="out"?"minus":"plus"}">${x.dir==="out"?"−":"+"}${fmt(x.amt)}</span></label>
       <div style="display:flex;gap:6px;margin-top:6px"><select data-k="src" style="flex:1;padding:8px" aria-label="Account or card">${srcOpts(src)}</select></div>
       <details style="margin-top:4px"><summary class="sub">Message</summary><p class="sub">${esc(x.text)}</p></details></div>`}).join("")}
     <button class="btn primary" id="save" style="width:100%;margin-top:12px">Send to Inbox</button>`;
@@ -1635,8 +1680,13 @@ function review(raw){
     let n=0;
     S.pendingStmts=S.pendingStmts||[];
     stmts.forEach(st=>{S.smsSeen.push(st.h);S.pendingStmts.push({id:uid(),src:st.src,amt:st.amt,due:st.due,text:st.text.slice(0,300),date:today()})});
-    for(const {x,on,src} of items){S.smsSeen.push(x.h);if(!on)continue;n++;
-      addTxn({date:x.date,amt:x.amt,dir:x.dir,src,tag:{type:"untagged"},note:x.merchant||"",sms:x.text.slice(0,300),l4:x.last4||""});
+    all.filter(x=>x.paired).forEach(x=>S.smsSeen.push(x.h));
+    for(const {x,on,src} of items){S.smsSeen.push(x.h);if(!on)continue;
+      const me={...x,src,sms:x.text};
+      const old=pairWith(me,S.txns.filter(t=>!t.adjust));
+      if(old&&isCardCredit(me)){if(old.tag.type==="untagged")old.pairCard=src.slice(2);continue}
+      let pairCard=x.pairCard;if(old&&isCardCredit(old)){pairCard=old.src.slice(2);removeTxn(old)}
+      n++;addTxn({date:x.date,amt:x.amt,dir:x.dir,src,tag:{type:"untagged"},note:x.merchant||(pairCard?"Card bill payment":""),sms:x.text.slice(0,300),l4:x.last4||"",pairCard});
     }
     if(S.smsSeen.length>4000)S.smsSeen=S.smsSeen.slice(-4000);
     done(`Sent ${n} transaction${n===1?"":"s"}${stmts.length?` and ${stmts.length} bill${stmts.length>1?"s":""}`:""} to your Inbox`);go("inbox");
