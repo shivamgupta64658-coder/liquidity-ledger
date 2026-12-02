@@ -251,6 +251,7 @@ function migrate(d){
     d.v=3;
   }
   const e=emptyState(); for(const k in e) if(d[k]===undefined) d[k]=e[k];
+  for(const k in d.merchantMap||{}) if(/^(c:|x$)/.test(d.merchantMap[k])) delete d.merchantMap[k];
   return d;
 }
 
@@ -819,11 +820,14 @@ function vInbox(){
   <div class="chips">${withS?`<button class="chip solid" data-act="confirmall">Confirm ${withS} suggested</button>`:""}<button class="chip" data-act="sms">Import bank messages</button></div>
   <ul class="inbox">${ps.map(x=>{const p=srcObj(x.src).o;return `<li class="card"><div class="row2"><div><b>${esc(nm(p))} bill</b><p class="muted small">From your bank message${x.due?`, due ${dShort(x.due)}`:""}</p></div><span class="num">${fmt(x.amt)}</span></div>
     <p class="muted small" style="margin-top:8px">Suggested: set the billed amount to ${fmt(x.amt)}. Currently ${fmt(p.billed)} billed, ${fmt(p.unbilled)} this cycle.</p>
-    <div class="row2 gap"><button class="chip" style="flex:1" data-act="stmtskip" data-id="${x.id}">Ignore</button><button class="tick" aria-label="Update bill" data-act="stmtok" data-id="${x.id}">${svg("check",20)}</button></div></li>`}).join("")}${list.map(t=>{const s=suggestFor(t);return `<li class="card"><div class="row2"><div><b>${esc(t.note||(t.dir==="out"?"Payment":"Money in"))}</b><p class="muted small">${esc(srcName(t.src))}, ${dShort(t.date)}</p></div><span class="num ${t.dir==="out"?"down":"up"}">${t.dir==="out"?"−":"+"}${fmt(t.amt)}</span></div>
+    <div class="row2 gap"><button class="chip" style="flex:1" data-act="stmtskip" data-id="${x.id}">Ignore</button><button class="tick" aria-label="Update bill" data-act="stmtok" data-id="${x.id}">${svg("check",20)}</button></div></li>`}).join("")}${list.map(t=>{const s=suggestFor(t);return `<li class="card"><div class="row2"><div><b>${esc(t.note||(t.dir==="out"?"Payment":"Money in"))}</b><p class="muted small">${esc(srcName(t.src))}, ${dShort(t.date)}</p>${t.gapCash>0.5?`<p class="small up">The card received ${fmt(t.gapCash)} more than you paid: saved as cashback when you confirm.</p>`:""}</div><span class="num ${t.dir==="out"?"down":"up"}">${t.dir==="out"?"−":"+"}${fmt(t.amt)}</span></div>
     <div class="row2 gap"><select id="sg_${t.id}" aria-label="What was this">${s?"":`<option value="" selected disabled>What was this?</option>`}${tagOptions(t.dir,s).replace(/<option value="(?:new|newin|fnew|onew|u)"[^>]*>[^<]*<\/option>/g,"")}</select><button class="tick" aria-label="Confirm" data-confirm="${t.id}">${svg("check",20)}</button></div></li>`}).join("")||`<li class="card quiet">New bank messages appear here after you import them from your Shortcut file.</li>`}</ul>`;
 }
-function retag(t,tv){applyTxn(t,-1);t.tag=tagFrom(tv,t.dir,t.date);delete t.split;delete t.srcSplit;applyTxn(t,1);if(t.note&&/^[bhci]:/.test(tv))S.merchantMap[mKeyOf(t.note)]=tv}
-function confirmInbox(id){const t=S.txns.find(x=>x.id===id),sel=document.getElementById("sg_"+id);if(!t||!sel||!sel.value)return;withHist(`Confirmed ${t.note||fmt(t.amt)}`,()=>retag(t,sel.value))}
+function retag(t,tv){applyTxn(t,-1);t.tag=tagFrom(tv,t.dir,t.date);delete t.split;delete t.srcSplit;applyTxn(t,1);if(t.note&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(t.note)]=tv}
+function confirmInbox(id){const t=S.txns.find(x=>x.id===id),sel=document.getElementById("sg_"+id);if(!t||!sel||!sel.value)return;
+  if(isCardCredit({...t,text:t.sms||t.note})){const dup=S.txns.find(y=>y!==t&&y.tag.type==="contra"&&y.tag.card===t.src.slice(2)&&y.dir==="out"&&nearDays(y.date,t.date)&&amtPair(t.amt,y.amt));
+    if(dup&&confirm(`This looks like the card side of the ${fmt(dup.amt)} payment already recorded from ${srcName(dup.src)} on ${dShort(dup.date)}. Counting it again would pay the card twice.\n\nRemove this duplicate?`))return withHist("Removed a duplicate card payment",()=>{const g=Math.round((t.amt-dup.amt)*100)/100;removeTxn(t);if(g>0.5)addTxn({date:t.date,amt:g,dir:"in",src:t.src,tag:{type:"income",head:"Cashback and rewards"},note:"Cashback on card payment",billedFirst:true})})}
+  withHist(`Confirmed ${t.note||fmt(t.amt)}`,()=>{retag(t,sel.value);if(t.gapCash>0.5&&sel.value==="c:"+t.pairCard){addTxn({date:t.date,amt:t.gapCash,dir:"in",src:"p:"+t.pairCard,tag:{type:"income",head:"Cashback and rewards"},note:"Cashback on card payment",billedFirst:true});t.gapCash=0}})}
 function confirmAll(){const list=S.txns.filter(x=>x.tag.type==="untagged").map(t=>[t,suggestFor(t)]).filter(x=>x[1]);if(!list.length)return;withHist(`Confirmed ${list.length} transactions`,()=>list.forEach(([t,s])=>retag(t,s)))}
 
 /* ---------- People ---------- */
@@ -944,7 +948,7 @@ function addFlow(pre={}){
       const pp=choice==="spent"?readPrepaid(tv,a):null;
       addTxn({date:d,amt:a,dir,src,tag:pp||tagFrom(tv,dir,d),note});
       if(choice==="card"&&tv.startsWith("c:")&&$("gapW")){const cp=S.payables.find(p=>"c:"+p.id===tv);applyGap($("gapW"),cp,a,d)}
-      if(note&&/^[bhci]:/.test(tv))S.merchantMap[mKeyOf(note)]=tv;
+      if(note&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(note)]=tv;
       done(`${CHOICES.find(x=>x[0]===choice)[1]}: ${fmt(a)}`)};
   });
 }
@@ -1378,7 +1382,7 @@ function addSheet(dir){
     $("ok").onclick=()=>{const a=num("a");if(!a||!val("src"))return;const tv=readTag("tg",dir);if(tv==null)return;
       const d=val("d")||today(),pp=dir==="out"?readPrepaid(tv,a):null;
       addTxn({date:d,amt:a,dir,src:val("src"),tag:pp||tagFrom(tv,dir,d),note:val("nt").trim()});
-      if(val("nt").trim()&&tv!=="u"&&/^[bhci]:/.test(tv))S.merchantMap[mKeyOf(val("nt"))]=tv;
+      if(val("nt").trim()&&tv!=="u"&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(val("nt"))]=tv;
       done(`${dir==="out"?"Paid":"Received"} ${fmt(a)}${val("nt").trim()?", "+val("nt").trim():""}`)};
   });
 }
@@ -1403,7 +1407,7 @@ function editTxn(id){
       t.amt=a;t.note=val("nt").trim();t.date=val("d")||t.date;t.src=val("src");
       if(!keep){const pp=t.dir==="out"?readPrepaid(tv,a):null;t.tag=pp||tagFrom(tv,t.dir,t.date)}
       t.month=maxM(mKey(t.date),t.month<S.month?t.month:S.month);delete t.split;delete t.srcSplit;applyTxn(t,1);
-      if(t.note&&tv!=="u"&&/^[bhci]:/.test(tv))S.merchantMap[mKeyOf(t.note)]=tv;done(`Updated ${t.note||"transaction"}`)};
+      if(t.note&&tv!=="u"&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(t.note)]=tv;done(`Updated ${t.note||"transaction"}`)};
     $("del").onclick=()=>{if(confirm("Delete this transaction and reverse its effect on balances?")){removeTxn(t);done(`Deleted ${fmt(t.amt)} ${t.note||""}`.trim())}};
   });
 }
@@ -1649,7 +1653,8 @@ function importSMS(){
 /* a card bill paid from your bank arrives as two messages: one debit, one card credit. Keep only the bank side. */
 const isCardCredit=x=>x.dir==="in"&&String(x.src).startsWith("p:")&&/payment|paid|received/i.test(x.text||x.sms||"");
 const nearDays=(a,b)=>Math.abs((parseD(a)-parseD(b))/864e5)<=3;
-function pairWith(x,list){return list.find(y=>!y.paired&&y!==x&&Math.abs(N(y.amt)-N(x.amt))<0.5&&nearDays(y.date,x.date)&&(isCardCredit(x)?y.dir==="out"&&String(y.src).startsWith("a:"):isCardCredit(y)))}
+function amtPair(credit,debit){const g=N(credit)-N(debit);return g>-0.5&&g<=Math.max(1,Math.min(1000,N(debit)*0.02))}
+function pairWith(x,list){const xc=isCardCredit(x);return list.find(y=>!y.paired&&y!==x&&nearDays(y.date,x.date)&&(xc?y.dir==="out"&&String(y.src).startsWith("a:")&&amtPair(x.amt,y.amt):isCardCredit(y)&&x.dir==="out"&&amtPair(y.amt,x.amt)))}
 function review(raw){
   const seen=new Set(S.smsSeen),stmts=[],res=[],skipped=[];
   for(const {ts,text} of smsSplit(raw)){
@@ -1660,7 +1665,7 @@ function review(raw){
   }
   const all=res.filter(x=>!x.dupe),dupes=res.length-all.length,box=$("res");
   all.forEach(x=>x.src=matchSrc(x.last4));
-  let matched=0;all.filter(isCardCredit).forEach(c=>{const d=pairWith(c,all);if(d){d.pairCard=c.src.slice(2);c.paired=true;matched++}});
+  let matched=0;all.filter(isCardCredit).forEach(c=>{const d=pairWith(c,all);if(d){d.pairCard=c.src.slice(2);d.gapCash=Math.round((c.amt-d.amt)*100)/100;c.paired=true;matched++}});
   const fresh=all.filter(x=>!x.paired);
   if(!fresh.length&&!stmts.length&&!matched){box.innerHTML=`<div class="warnbox">${dupes?`All ${dupes} transactions were already imported or skipped earlier. `:"No bank transactions found. "}${skipped.length?`${skipped.length} other messages (OTPs, offers, reminders) were skipped.`:""}</div>`;return}
   const srcOpts=cur=>`<option value="">Choose account or card</option><optgroup label="Bank and cash">${S.accounts.map(a=>`<option value="a:${a.id}" ${cur==="a:"+a.id?"selected":""}>${esc(nm(a))}</option>`).join("")}</optgroup>${S.payables.length?`<optgroup label="Cards">${S.payables.map(p=>`<option value="p:${p.id}" ${cur==="p:"+p.id?"selected":""}>${esc(nm(p))}</option>`).join("")}</optgroup>`:""}`;
@@ -1684,9 +1689,9 @@ function review(raw){
     for(const {x,on,src} of items){S.smsSeen.push(x.h);if(!on)continue;
       const me={...x,src,sms:x.text};
       const old=pairWith(me,S.txns.filter(t=>!t.adjust));
-      if(old&&isCardCredit(me)){if(old.tag.type==="untagged")old.pairCard=src.slice(2);continue}
-      let pairCard=x.pairCard;if(old&&isCardCredit(old)){pairCard=old.src.slice(2);removeTxn(old)}
-      n++;addTxn({date:x.date,amt:x.amt,dir:x.dir,src,tag:{type:"untagged"},note:x.merchant||(pairCard?"Card bill payment":""),sms:x.text.slice(0,300),l4:x.last4||"",pairCard});
+      if(old&&isCardCredit(me)){if(old.tag.type==="untagged"){old.pairCard=src.slice(2);old.gapCash=Math.round((me.amt-old.amt)*100)/100}continue}
+      let pairCard=x.pairCard,gapCash=x.gapCash||0;if(old&&isCardCredit(old)){pairCard=old.src.slice(2);gapCash=Math.round((old.amt-me.amt)*100)/100;removeTxn(old)}
+      n++;addTxn({date:x.date,amt:x.amt,dir:x.dir,src,tag:{type:"untagged"},note:x.merchant||(pairCard?"Card bill payment":""),sms:x.text.slice(0,300),l4:x.last4||"",pairCard,gapCash:gapCash>0.5?gapCash:0});
     }
     if(S.smsSeen.length>4000)S.smsSeen=S.smsSeen.slice(-4000);
     done(`Sent ${n} transaction${n===1?"":"s"}${stmts.length?` and ${stmts.length} bill${stmts.length>1?"s":""}`:""} to your Inbox`);go("inbox");
