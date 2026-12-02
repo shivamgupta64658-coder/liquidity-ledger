@@ -169,6 +169,8 @@ details summary{cursor:pointer}
 #splash .name{font-family:Sora,sans-serif;font-weight:700;font-size:2.6rem;letter-spacing:-.02em;margin:6px 0 0;color:var(--ink)}
 #splash .tagline{margin:0;color:var(--muted);font-size:1rem}
 @media (prefers-reduced-motion:no-preference){#splash svg{animation:pop .6s ease-out}@keyframes pop{from{transform:scale(.86);opacity:0}}}
+.demobar{position:sticky;top:0;z-index:4;margin:0 -20px;padding:10px 20px;background:var(--gold);color:var(--bg);display:flex;justify-content:space-between;align-items:center;font-size:.9rem}
+.demobar button{border:0;background:var(--bg);color:var(--gold);border-radius:999px;padding:0 14px;min-height:36px;font-weight:700}
 </style>
 
 
@@ -399,8 +401,10 @@ function tagLabel(t){const g=t.tag;
 }
 function srcName(src){const s=srcObj(src);return s.k==="none"?"already in balance":s.o?nm(s.o):"removed"}
 /* ---------- storage, undo ---------- */
-function save(){try{localStorage.setItem("ledger",JSON.stringify(S))}catch(e){setStatus("Couldn’t save. Your browser may be blocking storage or be out of space.")}}
-function saveHist(){let h=hist.slice(-12);while(h.length){try{localStorage.setItem("ledger_hist",JSON.stringify(h));return}catch(e){h=h.slice(Math.ceil(h.length/2))}}try{localStorage.removeItem("ledger_hist")}catch(e){}}
+const MODE=()=>{try{return localStorage.getItem("baaki_mode")==="demo"?"demo":"real"}catch(e){return"real"}};
+const KEY=()=>MODE()==="demo"?"baaki_demo":"ledger",HKEY=()=>MODE()==="demo"?"baaki_demo_hist":"ledger_hist";
+function save(){try{localStorage.setItem(KEY(),JSON.stringify(S))}catch(e){setStatus("Couldn’t save. Your browser may be blocking storage or be out of space.")}}
+function saveHist(){let h=hist.slice(-12);while(h.length){try{localStorage.setItem(HKEY(),JSON.stringify(h));return}catch(e){h=h.slice(Math.ceil(h.length/2))}}try{localStorage.removeItem(HKEY())}catch(e){}}
 function setStatus(t){document.getElementById("status").textContent=t}
 function done(label){
   if(label&&preState){hist.push({label,time:Date.now(),state:preState});if(hist.length>30)hist=hist.slice(-30);saveHist()}
@@ -414,11 +418,66 @@ function toast(msg,canUndo){
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,7000);
 }
 function load(){
-  let raw=null;try{raw=localStorage.getItem("ledger")}catch(e){}
+  let raw=null;try{raw=localStorage.getItem(KEY())}catch(e){}
   try{S=raw?migrate(JSON.parse(raw)):null}catch(e){S=null}
-  try{hist=JSON.parse(localStorage.getItem("ledger_hist")||"[]")}catch(e){hist=[]}
+  try{hist=JSON.parse(localStorage.getItem(HKEY())||"[]")}catch(e){hist=[]}
   if(S){save();render()}else renderStart();
-  setStatus("Saved on this device only.");
+  setStatus(MODE()==="demo"?"Demo with sample data. Nothing here is real.":"Saved on this device only.");
+}
+
+/* ---------- demo mode and PIN ---------- */
+const hasPin=()=>{try{return !!localStorage.getItem("baaki_pin")}catch(e){return false}};
+async function pinHash(pin,salt){const d=new TextEncoder().encode(salt+":"+pin);
+  if(window.crypto&&crypto.subtle){const b=await crypto.subtle.digest("SHA-256",d);return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
+  let h=5381;for(const c of d)h=((h<<5)+h+c)|0;return "w"+(h>>>0).toString(16)}
+async function setPin(pin){const salt=Math.random().toString(36).slice(2)+Date.now().toString(36);localStorage.setItem("baaki_pin",JSON.stringify({salt,hash:await pinHash(pin,salt)}))}
+async function checkPin(pin){try{const p=JSON.parse(localStorage.getItem("baaki_pin"));return !!p&&p.hash===await pinHash(pin,p.salt)}catch(e){return false}}
+const pinField=(id,label)=>`<label class="f"><span>${label}</span><input id="${id}" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" class="amount" style="letter-spacing:.4em;text-align:center"></label>`;
+function startDemo(){
+  try{localStorage.setItem("baaki_mode","demo");localStorage.removeItem("baaki_demo");localStorage.removeItem("baaki_demo_hist")}catch(e){}
+  hist=[];S=sampleState();save();tab="home";history.replaceState(null,"","#home");if(dlg.open)dlg.close();render();window.scrollTo({top:0});toast("Showing the demo with sample data",false);
+}
+function enterDemo(){
+  if(hasPin())return startDemo();
+  open(`<h3>Set a PIN first</h3><p class="note" style="margin-top:0">The demo shows sample data, so you can hand your phone to someone. Getting back to your own data will need this PIN.</p>
+    ${pinField("p1","Choose a 4 to 6 digit PIN")}${pinField("p2","Enter it again")}<p id="pe" class="down small"></p>
+    <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">Set PIN and show demo</button></div>`,()=>{
+    $("p1").focus();
+    $("ok").onclick=async()=>{const a=val("p1"),b=val("p2");
+      if(!/^\d{4,6}$/.test(a)){$("pe").textContent="Use 4 to 6 digits.";return}
+      if(a!==b){$("pe").textContent="The two PINs don’t match.";return}
+      await setPin(a);preState=null;startDemo()}});
+}
+let pinFails=0,pinWaitUntil=0;
+function backToReal(){try{localStorage.setItem("baaki_mode","real")}catch(e){}hist=[];S=null;if(dlg.open)dlg.close();tab="home";history.replaceState(null,"","#home");load();window.scrollTo({top:0});if(S)toast("Welcome back",false)}
+function exitDemo(){
+  if(!hasPin())return backToReal();
+  open(`<h3>Enter your PIN</h3><p class="note" style="margin-top:0">To leave the demo and open your own data.</p>
+    ${pinField("p1","PIN")}<p id="pe" class="down small"></p>
+    <div class="btns"><button class="btn" data-close>Stay in demo</button><button class="btn primary" id="ok">Unlock</button></div>
+    <button class="btn ghost wide" id="forgot">Forgot PIN?</button>`,()=>{
+    $("p1").focus();$("p1").addEventListener("keydown",e=>{if(e.key==="Enter")$("ok").click()});
+    $("ok").onclick=async()=>{const w=Math.ceil((pinWaitUntil-Date.now())/1000);if(w>0){$("pe").textContent=`Too many tries. Wait ${w} seconds.`;return}
+      if(await checkPin(val("p1"))){pinFails=0;preState=null;backToReal();return}
+      pinFails++;$("p1").value="";if(pinFails>=5){pinWaitUntil=Date.now()+30000;pinFails=0;$("pe").textContent="Too many tries. Wait 30 seconds."}else $("pe").textContent="That PIN isn’t right."};
+    $("forgot").onclick=()=>open(`<h3>Forgot your PIN</h3><p class="note" style="margin-top:0">Your PIN can’t be recovered. You can restore from a backup file you exported earlier: it <b>replaces</b> the data on this device with the backup and removes the PIN, so the data saved here now is never shown without the PIN.</p>
+      <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn primary" id="rb">Choose backup file</button></div>`,()=>{
+      $("rb").onclick=()=>{const inp=document.createElement("input");inp.type="file";inp.accept=".json,application/json";inp.onchange=async()=>{const f=inp.files[0];if(!f)return;
+        try{const d=JSON.parse(await f.text());if(!Array.isArray(d.accounts)||!Array.isArray(d.payables))throw 0;
+          if(!confirm("Replace the data on this device with this backup and remove the PIN?"))return;
+          localStorage.setItem("ledger",JSON.stringify(migrate(d)));localStorage.removeItem("ledger_hist");localStorage.removeItem("baaki_pin");preState=null;backToReal();
+        }catch(e){alert("That file isn’t a Baaki backup.")}};inp.click()}});
+  });
+}
+function changePin(){
+  open(`<h3>${hasPin()?"Change PIN":"Set a PIN"}</h3>${hasPin()?pinField("p0","Current PIN"):""}${pinField("p1","New PIN, 4 to 6 digits")}${pinField("p2","Enter it again")}<p id="pe" class="down small"></p>
+    <div class="btns">${hasPin()?`<button class="btn danger" id="rm">Remove PIN</button>`:""}<button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">Save PIN</button></div>`,()=>{
+    const okOld=async()=>!hasPin()||await checkPin(val("p0"));
+    $("ok").onclick=async()=>{if(!await okOld()){$("pe").textContent="Current PIN isn’t right.";return}const a=val("p1");
+      if(!/^\d{4,6}$/.test(a)){$("pe").textContent="Use 4 to 6 digits.";return}if(a!==val("p2")){$("pe").textContent="The two PINs don’t match.";return}
+      await setPin(a);preState=null;dlg.close();toast("PIN saved",false)};
+    $("rm")&&($("rm").onclick=async()=>{if(!await okOld()){$("pe").textContent="Current PIN isn’t right.";return}localStorage.removeItem("baaki_pin");preState=null;dlg.close();toast("PIN removed",false)});
+  });
 }
 
 /* ---------- render ---------- */
@@ -684,7 +743,7 @@ function renderStart(){
   <p class="lead">Your money in hand once this month’s plan is settled, and your net worth, kept current from your bank messages. Everything stays on this device.</p>
   <div class="stack"><button class="btn primary" id="startBtn">Start fresh</button><button class="btn" id="sampleBtn">Explore with sample data</button><button class="btn" id="impBtn">Import a backup</button></div></section>`;
   document.getElementById("startBtn").onclick=()=>{S=emptyState();save();render()};
-  document.getElementById("sampleBtn").onclick=()=>{S=sampleState();save();render()};
+  document.getElementById("sampleBtn").onclick=startDemo;
   document.getElementById("impBtn").onclick=importBackup;
   document.getElementById("tabs").innerHTML="";document.getElementById("fab").hidden=true;
 }
@@ -706,7 +765,7 @@ function renderInner(){
   document.getElementById("tabs").innerHTML=tabs.map(([k,l])=>`<button data-tab="${k}" ${k===tab?'aria-current="page"':""}>${svg(k)}<span>${l}${k==="inbox"&&unt?`<i class="badge">${unt}</i>`:""}</span></button>`).join("");
   document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>go(b.dataset.tab));
   const views={home:vHome,inbox:vInbox,people:vPeople,plan:vPlan,accounts:vAccounts,insights:()=>back("Where money went")+vInsights(),ledger:()=>(TABS.some(t=>t[0]==="ledger")?"":back("Ledger",isExpert()?null:"home"))+`<h1 class="title">Ledger</h1>`+vLedger(),networth:vNetWorth};
-  const v=document.getElementById("view");v.innerHTML=(views[tab]||vHome)();
+  const v=document.getElementById("view");v.innerHTML=(MODE()==="demo"?`<div class="demobar"><span><b>Demo</b> · sample data</span><button data-act="exitdemo">Exit demo</button></div>`:"")+(views[tab]||vHome)();
   v.querySelectorAll("[data-act]").forEach(b=>b.onclick=e=>{e.preventDefault();act(b.dataset.act,b.dataset.id,b.dataset)});
   v.querySelectorAll("[data-set]").forEach(b=>b.onclick=()=>{const [k,x]=b.dataset.set.split("=");if(k==="ledFilter"){ledFilter=x;ledLimit=60}if(k==="period")period=x;render()});
   v.querySelectorAll("[data-range]").forEach(inp=>inp.onchange=()=>{if(inp.dataset.range==="from")cFrom=inp.value;else cTo=inp.value;render()});
@@ -893,14 +952,19 @@ function settingsSheet(){
     ${chk("exp","Expert mode: full ledger, adjustments and accounting detail",isExpert())}
     <button class="btn wide" id="ok" style="margin-top:6px">Save settings</button>
     <h3 style="margin-top:20px;font-size:1rem">Recent changes</h3><div class="entries">${hist.length?[...hist].map((h,i)=>({h,i})).reverse().slice(0,10).map(({h,i})=>`<div><span>${esc(h.label)}<br><span class="muted small">${new Date(h.time).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})}</span></span><button class="btn" data-u="${i}" style="padding:4px 12px">Undo</button></div>`).join(""):`<p class="muted small">Changes you make appear here, and any can be undone.</p>`}</div>
-    <h3 style="margin-top:20px;font-size:1rem">Backup</h3><div class="grid2"><button class="btn" id="ex">Export backup</button><button class="btn" id="im">Import backup</button></div>
+    <h3 style="margin-top:20px;font-size:1rem">Demo and PIN</h3>
+    ${MODE()==="demo"?`<button class="btn primary wide" id="dm" style="margin-top:0">Exit demo</button><button class="btn wide" id="dr">Reset the demo data</button>`:`<button class="btn primary wide" id="dm" style="margin-top:0">Show demo to someone</button><button class="btn wide" id="pn">${hasPin()?"Change or remove PIN":"Set a PIN"}</button>`}
+    <p class="muted small" style="margin-top:8px">The demo shows sample data only. Leaving it needs your PIN.</p>
+    ${MODE()==="demo"?"":`<h3 style="margin-top:20px;font-size:1rem">Backup</h3><div class="grid2"><button class="btn" id="ex">Export backup</button><button class="btn" id="im">Import backup</button></div>
     <button class="btn danger wide" id="er" style="margin-top:10px">Erase this ledger</button>
-    <p class="muted small" style="margin-top:12px">Your data lives only on this device. Export a backup now and then.</p>
+    <p class="muted small" style="margin-top:12px">Your data lives only on this device. Export a backup now and then.</p>`}
     <div class="btns"><button class="btn" data-close>Close</button></div>`,()=>{
     $("ok").onclick=()=>{S.settings={...S.settings,label:val("lbl"),expert:$("exp").checked};if(!S.settings.expert&&tab==="ledger")tab="home";done("Updated settings")};
     sheet.querySelectorAll("[data-u]").forEach(b=>b.onclick=()=>{const i=+b.dataset.u,n=hist.length-i;if(confirm(n>1?`Undo “${hist[i].label}” and the ${n-1} later change${n>2?"s":""}?`:`Undo “${hist[i].label}”?`))undoTo(i)});
-    $("ex").onclick=exportBackup;$("im").onclick=importBackup;
-    $("er").onclick=()=>{if(confirm("Erase everything on this device? Export a backup first if you want to keep it.")){try{localStorage.removeItem("ledger");localStorage.removeItem("ledger_hist")}catch(e){}S=null;hist=[];dlg.close();renderStart()}};
+    $("dm").onclick=()=>{preState=null;MODE()==="demo"?exitDemo():enterDemo()};
+    $("dr")&&($("dr").onclick=()=>{preState=null;startDemo()});$("pn")&&($("pn").onclick=()=>{preState=null;changePin()});
+    $("ex")&&($("ex").onclick=exportBackup);$("im")&&($("im").onclick=importBackup);
+    $("er")&&($("er").onclick=()=>{if(confirm("Erase everything on this device? Export a backup first if you want to keep it.")){try{localStorage.removeItem(KEY());localStorage.removeItem(HKEY())}catch(e){}S=null;hist=[];dlg.close();renderStart()}});
   });
 }
 
@@ -984,10 +1048,10 @@ function act(kind,id,ds){
   ({acct:()=>editAccount(id),recv:()=>editRecv(id),pay:()=>editPay(id),budget:()=>editBudget(id,ds.kind),income:()=>editIncome(id),
     tx:()=>editTxn(id),add:()=>addFlow(),sms:importSMS,stmt:()=>confirmStmt(id),showzeros:showZeros,newmonth:newMonth,
     snap:snapSheet,snapitem:()=>snapItem(id),goto:()=>go(id),undo:()=>{const i=+id,n=hist.length-i;if(confirm(n>1?`Undo “${hist[i].label}” and the ${n-1} later action${n>2?"s":""}?`:`Undo “${hist[i].label}”?`))undoTo(i)},
-    untagged:()=>go("inbox"),settings:settingsSheet,person:()=>personSheet(id),confirmall:confirmAll,more:()=>{ledLimit+=100;render()},
+    untagged:()=>go("inbox"),settings:settingsSheet,exitdemo:exitDemo,person:()=>personSheet(id),confirmall:confirmAll,more:()=>{ledLimit+=100;render()},
     mkbudget:()=>withHist(`Made ${id} a monthly line`,()=>S.budgets.push({id:uid(),kind:"exp",name:id,budget:N(ds.avg),carryOn:true,carryIn:0})),
     hold:()=>editHolding(id),cas:importCAS,prop:()=>editProp(id),loan:()=>{const L=S.loans.find(x=>x.id===id);isOD(L)?editOD(id):editLoan(id)},od:()=>editOD(),import:importBackup,export:exportBackup,
-    reset:()=>{if(confirm("Erase everything in this ledger on this device? Export a backup first if you want to keep it.")){try{localStorage.removeItem("ledger");localStorage.removeItem("ledger_hist")}catch(e){}S=null;hist=[];renderStart()}}
+    reset:()=>{if(confirm("Erase everything in this ledger on this device? Export a backup first if you want to keep it.")){try{localStorage.removeItem(KEY());localStorage.removeItem(HKEY())}catch(e){}S=null;hist=[];renderStart()}}
   })[kind]?.();
 }
 
