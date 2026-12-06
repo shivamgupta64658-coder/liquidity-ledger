@@ -898,7 +898,7 @@ function vAccounts(){
   const hRow=h=>r("hold",h.id,h.name,[h.type,h.unlock&&h.unlock>today()?`unlocks ${dLong(h.unlock)}`:"",N(h.cost)?pm(N(h.value)-N(h.cost)):""].filter(Boolean).join(", "),fmt(h.value));
   const hSec=(k,l)=>hg[k].length?`<p class="muted small sublabel">${l} · ${fmt(hg[k].reduce((a,h)=>a+N(h.value),0))}</p>${hg[k].map(hRow).join("")}`:"";
   return `<header class="pagehead"><h1 class="title">Accounts</h1></header>
-  ${grp("Bank and cash",fmt(t.bank),S.accounts.map(a=>r("acct",a.id,nm(a),"",fmt(a.balance),a.balance<0?"down":"")).join(""),"acct","Add account")}
+  ${grp("Bank and cash",fmt(t.bank),S.accounts.map(a=>r("accth",a.id,nm(a),"",fmt(a.balance),a.balance<0?"down":"")).join(""),"acct","Add account")}
   ${grp("Cards",cards.length?fmt(cards.reduce((a,p)=>a+owed(p),0))+" owed":"",cards.map(cardRow).join(""),"pay","Add card")}
   ${grp("Loans",loans.length?fmt(t.loans+t.od):"",loans.map(loanRow).join(""),"loan","Add loan",`<button class="linkrow" data-act="od">Add overdraft or flexi loan ${svg("plus",16)}</button>`)}
   ${grp("Investments",fmt(t.ltInv),hSec("anytime","Available anytime")+hSec("locked","Locked until a date")+hSec("retire","For retirement")||`<p class="muted pad">Import your mutual funds or add PF, PPF, NPS and others.</p>`,"hold","Add investment",`<button class="linkrow" data-act="cas">Import mutual funds (CAS) ${svg("plus",16)}</button>`)}
@@ -1056,7 +1056,7 @@ function act(kind,id,ds){
   ({acct:()=>editAccount(id),recv:()=>editRecv(id),pay:()=>editPay(id),budget:()=>editBudget(id,ds.kind),income:()=>editIncome(id),
     tx:()=>editTxn(id),add:()=>addFlow(),sms:importSMS,stmt:()=>confirmStmt(id),showzeros:showZeros,newmonth:newMonth,
     snap:snapSheet,snapitem:()=>snapItem(id),goto:()=>go(id),undo:()=>{const i=+id,n=hist.length-i;if(confirm(n>1?`Undo “${hist[i].label}” and the ${n-1} later action${n>2?"s":""}?`:`Undo “${hist[i].label}”?`))undoTo(i)},
-    untagged:()=>go("inbox"),settings:settingsSheet,cardh:()=>cardSheet(id),stmtok:()=>{const x=(S.pendingStmts||[]).find(y=>y.id===id),p=x&&srcObj(x.src).o;if(!p)return;withHist(`Updated ${p.name} bill`,()=>{setBill(p,x.amt,x.due,stmtDate(p)||today());S.pendingStmts=S.pendingStmts.filter(y=>y!==x)})},
+    untagged:()=>go("inbox"),settings:settingsSheet,accth:()=>acctSheet(id),cardh:()=>cardSheet(id),stmtok:()=>{const x=(S.pendingStmts||[]).find(y=>y.id===id),p=x&&srcObj(x.src).o;if(!p)return;withHist(`Updated ${p.name} bill`,()=>{setBill(p,x.amt,x.due,stmtDate(p)||today());S.pendingStmts=S.pendingStmts.filter(y=>y!==x)})},
     stmtskip:()=>withHist("Ignored a bill message",()=>{S.pendingStmts=(S.pendingStmts||[]).filter(y=>y.id!==id)}),exitdemo:exitDemo,person:()=>personSheet(id),confirmall:confirmAll,more:()=>{ledLimit+=100;render()},
     mkbudget:()=>withHist(`Made ${id} a monthly line`,()=>S.budgets.push({id:uid(),kind:"exp",name:id,budget:N(ds.avg),carryOn:true,carryIn:0})),
     hold:()=>editHolding(id),cas:importCAS,prop:()=>editProp(id),loan:()=>{const L=S.loans.find(x=>x.id===id);isOD(L)?editOD(id):editLoan(id)},od:()=>editOD(),import:importBackup,export:exportBackup,
@@ -1173,6 +1173,51 @@ function editPay(id){
       done(p?`Updated ${n}`:`Added ${n}`)};
     const pb=$("payBtn");pb&&(pb.onclick=()=>payNow(p));
     p&&($("del").onclick=()=>confirmDel(p.name,()=>S.payables=S.payables.filter(x=>x!==p)));
+  });
+}
+
+/* ---------- a bank account's own page: statement view and reconcile ---------- */
+function acctEvents(a){
+  const key="a:"+a.id,list=S.txns.filter(t=>Math.abs(txEffect(t,key))>0.004);
+  list.sort((x,y)=>x.date.localeCompare(y.date)||N(x.created)-N(y.created));
+  let run=N(a.balance)-list.reduce((s,t)=>s+txEffect(t,key),0);const opening=run;
+  const ev=list.map(t=>{const e=txEffect(t,key);run+=e;return{t,e,run,date:t.date}});
+  return{ev,opening};
+}
+function acctSheet(id,opt={}){
+  const a=S.accounts.find(x=>x.id===id);if(!a)return;
+  const {ev,opening}=acctEvents(a),from=opt.from||"",to=opt.to||today(),bank=opt.bank;
+  const shown=ev.filter(x=>(!from||x.date>=from)&&x.date<=to).reverse();
+  const balAt=d=>{let b=opening;ev.forEach(x=>{if(x.date<=d)b=x.run});return b};
+  const appAt=balAt(to),diff=bank!=null&&bank!==""?Math.round((N(bank)-appAt)*100)/100:null;
+  const sus=diff?ev.filter(x=>Math.abs(Math.abs(x.e)-Math.abs(diff))<0.5||Math.abs(Math.abs(x.e)-Math.abs(diff)/2)<0.5).map(x=>x.t.id):[];
+  const inSum=shown.filter(x=>x.e>0).reduce((s,x)=>s+x.e,0),outSum=shown.filter(x=>x.e<0).reduce((s,x)=>s-x.e,0);
+  let last="",rows="";
+  shown.slice(0,150).forEach(x=>{const t=x.t;if(x.date!==last){last=x.date;rows+=`<p class="muted small sublabel" style="margin-top:12px">${dLong(x.date)}</p>`}
+    rows+=`<button class="prow" data-tx="${t.id}" ${sus.includes(t.id)?'style="background:var(--warnbg);border-radius:10px;padding-left:8px;padding-right:8px"':""}><span class="grow"><b>${esc(t.note||tagLabel(t))}</b><span class="muted small">${esc(t.adjust?"Correction":tagLabel(t))}${t.sms?" · from SMS":""}${sus.includes(t.id)?" · check this one":""}</span></span><span class="end"><span class="num ${x.e<0?"down":"up"}">${x.e<0?"−":"+"}${fmt(Math.abs(x.e))}</span><span class="muted small">bal ${sgn(x.run)}</span></span></button>`});
+  open(`<h3>${esc(nm(a))}</h3>
+    <div class="card" style="background:var(--bg)"><p class="muted small" style="margin:0">Balance in Baaki</p><p class="num big" style="margin:4px 0 0">${sgn(a.balance)}</p></div>
+    <div class="grid2" style="margin-top:12px">${field("rf","From",from,"date")}${field("rt","To",to,"date")}</div>
+    <div class="card" style="margin-top:6px;background:var(--bg)">
+      <p class="strong" style="margin:0">Match with your bank</p>
+      <p class="muted small" style="margin:4px 0 0">Enter the balance your bank app shows at the end of ${dShort(to)}.</p>
+      <div class="row2 gap" style="margin-top:8px"><input id="rb" inputmode="decimal" placeholder="Bank balance" value="${bank??""}" class="amount" style="flex:1"><button class="btn primary" id="rc" style="flex:0 0 auto">Check</button></div>
+      ${diff==null?"":Math.abs(diff)<0.5?`<p class="up strong" style="margin:10px 0 0">Matches. Baaki shows ${sgn(appAt)} on ${dShort(to)}.</p>`:
+       `<p class="down strong" style="margin:10px 0 0">Off by ${fmt(Math.abs(diff))}: your bank has ${diff>0?"more":"less"} than Baaki (${sgn(appAt)} on ${dShort(to)}).</p>
+        <p class="muted small" style="margin:6px 0 0">${diff>0?"Likely a receipt missing in Baaki, or a payment recorded twice or for too much.":"Likely a payment missing in Baaki (charges, small UPI spends), or a receipt recorded twice."}${sus.length?" Entries of a matching size are highlighted below.":" Narrow the dates and check again: when it matches on one day and not the next, the gap is in that day."}</p>
+        <div class="grid2" style="margin-top:10px"><button class="btn" id="rfix">Add the ${fmt(Math.abs(diff))} as ${diff>0?"money in":"a spend"}</button><button class="btn" id="radj">Just correct the balance</button></div>`}
+    </div>
+    <div class="row2 small" style="margin-top:14px"><span class="muted">${shown.length} entries${from?` from ${dShort(from)}`:""}</span><span><span class="up">+${fmt(inSum)}</span> · <span class="down">−${fmt(outSum)}</span></span></div>
+    ${rows||`<p class="muted small">No entries in these dates.</p>`}
+    <p class="muted small" style="margin-top:12px">Started at ${sgn(opening)} before the first entry Baaki has.</p>
+    <div class="btns"><button class="btn" id="ae">Account details</button><button class="btn" data-close>Close</button></div>`,()=>{
+    const re=()=>acctSheet(id,{from:val("rf"),to:val("rt")||today(),bank:val("rb")});
+    $("rf").onchange=re;$("rt").onchange=re;$("rc").onclick=re;$("rb").addEventListener("keydown",e=>{if(e.key==="Enter")re()});
+    $("ae").onclick=()=>editAccount(id);
+    sheet.querySelectorAll("[data-tx]").forEach(el=>el.onclick=()=>editTxn(el.dataset.tx));
+    $("rfix")&&($("rfix").onclick=()=>{preState=null;addFlow({choice:diff>0?"paid":"spent"});setTimeout(()=>{try{$("a").value=Math.abs(diff);$("src").value="a:"+id;$("d").value=to}catch(e){}},50)});
+    $("radj")&&($("radj").onclick=()=>{if(!confirm(`Record a ${fmt(Math.abs(diff))} correction on ${dShort(to)} so Baaki matches your bank? It shows in the account history and can be undone.`))return;
+      adjTxn(`Balance correction, ${a.name}`,[{t:"a:"+a.id,d:diff}],to,{dir:diff<0?"out":"in"});done(`Corrected ${a.name} by ${fmt(Math.abs(diff))}`)});
   });
 }
 
