@@ -171,6 +171,10 @@ details summary{cursor:pointer}
 @media (prefers-reduced-motion:no-preference){#splash svg{animation:pop .6s ease-out}@keyframes pop{from{transform:scale(.86);opacity:0}}}
 .demobar{position:sticky;top:0;z-index:4;margin:0 -20px;padding:10px 20px;background:var(--gold);color:var(--bg);display:flex;justify-content:space-between;align-items:center;font-size:.9rem}
 .demobar button{border:0;background:var(--bg);color:var(--gold);border-radius:999px;padding:0 14px;min-height:36px;font-weight:700}
+.heroBtn{all:unset;cursor:pointer;display:block;-webkit-tap-highlight-color:transparent}
+.heroBtn .label{display:flex;align-items:center;gap:4px;margin:0;font-weight:600;color:var(--muted);font-size:.9rem}
+.heroBtn .giant{display:block}
+.heroBtn:focus-visible{outline:2px solid var(--gold);outline-offset:4px;border-radius:12px}
 </style>
 
 
@@ -726,7 +730,7 @@ const isExpert=()=>!!(S&&S.settings&&S.settings.expert);
 const ICON={home:'<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>',inbox:'<path d="M3 13l3-8h12l3 8"/><path d="M3 13v6h18v-6h-5l-1.5 2h-5L8 13z"/>',people:'<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6c2.8.2 5 2.2 5 5.4"/>',plan:'<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',accounts:'<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>',ledger:'<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>',plus:'<path d="M12 5v14M5 12h14"/>',chev:'<path d="M9 6l6 6-6 6"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',back:'<path d="M15 6l-6 6 6 6"/>',check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',card:'<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/>',cal:'<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16"/>',alert:'<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4"/>'};
 const svg=(k,size=22,cls="")=>`<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]||""}</svg>`;
 const TABS=[["home","Home"],["inbox","Inbox"],["people","People"],["plan","Plan"],["accounts","Accounts"]];
-const HIDDEN=["insights","ledger","networth"];
+const HIDDEN=["insights","ledger","networth","inhand"];
 const ALIAS={receive:"people",pay:"people",dues:"people",monthly:"plan",wealth:"accounts",history:"insights"};
 const HOLD_TYPES=["Mutual fund","ELSS","Stocks","Liquid fund","Savings deposit","Fixed deposit","EPF / PF","PPF","NPS","Gold","Other"];
 const RETIRE=["EPF / PF","EPF","PPF","NPS"];
@@ -765,7 +769,7 @@ function renderInner(){
   const tabs=isExpert()?[...TABS,["ledger","Ledger"]]:TABS,unt=S.txns.filter(x=>x.tag.type==="untagged").length+(S.pendingStmts||[]).length;
   document.getElementById("tabs").innerHTML=tabs.map(([k,l])=>`<button data-tab="${k}" ${k===tab?'aria-current="page"':""}>${svg(k)}<span>${l}${k==="inbox"&&unt?`<i class="badge">${unt}</i>`:""}</span></button>`).join("");
   document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>go(b.dataset.tab));
-  const views={home:vHome,inbox:vInbox,people:vPeople,plan:vPlan,accounts:vAccounts,insights:()=>back("Where money went")+vInsights(),ledger:()=>(TABS.some(t=>t[0]==="ledger")?"":back("Ledger",isExpert()?null:"home"))+`<h1 class="title">Ledger</h1>`+vLedger(),networth:vNetWorth};
+  const views={home:vHome,inbox:vInbox,people:vPeople,plan:vPlan,accounts:vAccounts,insights:()=>back("Where money went")+vInsights(),ledger:()=>(TABS.some(t=>t[0]==="ledger")?"":back("Ledger",isExpert()?null:"home"))+`<h1 class="title">Ledger</h1>`+vLedger(),networth:vNetWorth,inhand:vInHand};
   const v=document.getElementById("view");v.innerHTML=(MODE()==="demo"?`<div class="demobar"><span><b>Demo</b> · sample data</span><button data-act="exitdemo">Exit demo</button></div>`:"")+(views[tab]||vHome)();
   v.querySelectorAll("[data-act]").forEach(b=>b.onclick=e=>{e.preventDefault();act(b.dataset.act,b.dataset.id,b.dataset)});
   v.querySelectorAll("[data-set]").forEach(b=>b.onclick=()=>{const [k,x]=b.dataset.set.split("=");if(k==="ledFilter"){ledFilter=x;ledLimit=60}if(k==="period")period=x;render()});
@@ -794,7 +798,7 @@ function vHome(){
   const incs=S.incomes.filter(i=>i.accrued.includes(S.month)),incT=incs.reduce((a,i)=>a+N(i.amount),0),incDue=incs.reduce((a,i)=>{const r=S.receivables.find(x=>x.id===i.recvId);return a+(r?Math.max(0,rAmt(r)):0)},0);
   const recent=[...S.txns].filter(x=>!x.adjust).sort((a,b)=>b.date.localeCompare(a.date)||N(b.created)-N(a.created)).slice(0,4);
   return `<header class="top"><span class="muted">${greet}</span><button class="iconbtn" aria-label="Settings" data-act="settings">${svg("gear")}</button></header>
-  <section class="heroNum"><p class="label">${esc(NUM_LABEL())}</p><p class="giant num">${sgn(t.liquid)}</p>
+  <section class="heroNum"><button class="heroBtn" data-act="goto" data-id="inhand" aria-label="See how ${esc(NUM_LABEL())} is worked out"><span class="label">${esc(NUM_LABEL())} ${svg("chev",14)}</span><span class="giant num">${sgn(t.liquid)}</span></button>
     ${delta!=null?`<p class="${delta>=0?"up":"down"} strong">${delta>=0?"+":"−"} ${fmt(Math.abs(delta))} since ${dShort(prev.date)}</p>`:`<p class="muted">Your weekly change shows here from next week</p>`}
     <button class="pill" data-act="goto" data-id="networth">Net worth <b class="num">${sgn(t.total)}</b>${svg("chev",16)}</button></section>
   <section><h2 class="sub">Needs you</h2>${ny.length?`<div class="cards">${ny.map(n=>`<button class="ncard" data-act="${n.act}" data-id="${n.id||""}"><span class="${n.c}">${svg(n.i,20)}</span><b>${esc(n.t)}</b><span class="muted small">${esc(n.s)}</span></button>`).join("")}</div>`:`<div class="card quiet"><span class="up">${svg("check",20)}</span> All caught up</div>`}</section>
@@ -803,6 +807,41 @@ function vHome(){
     <div class="meter"><div class="row2 small"><span class="muted">Going out</span><span>${fmt(spent)} of ${fmt(av)}</span></div><div class="bar"><i class="goldbg" style="width:${av?Math.min(100,spent/av*100):0}%"></i></div></div>
     <button class="linkrow" data-act="goto" data-id="insights">Where money went ${svg("chev",16)}</button></section>
   <section><h2 class="sub">Recent</h2><div class="card list0">${recent.map(t=>txRow(t)).join("")||`<p class="muted pad">Tap + to add a spend or a receipt.</p>`}</div></section>`;
+}
+function vInHand(){
+  const t=totals(),inc=incomeRecvIds();
+  const sec=(title,sign,total,rows,go,note="")=>`<section class="card list0"><button class="lrow" data-act="goto" data-id="${go}" style="border-bottom:1px solid var(--line)"><span class="strong"><span class="muted" style="display:inline-block;width:1.2em">${sign}</span>${title}</span><span class="num ${sign==="−"?"down":sign==="+"?"up":""}">${fmt(total)}</span></button>${rows.join("")}${note?`<p class="muted small" style="margin:8px 0 4px">${note}</p>`:""}</section>`;
+  const sub=(l,v,extra="")=>`<div class="kv" style="padding-left:1.2em"><span class="muted small">${l}</span><span class="small num">${v}</span></div>${extra}`;
+  // 1 cash and bank
+  const bankRows=S.accounts.filter(a=>Math.round(N(a.balance))!==0).map(a=>sub(esc(nm(a)),sgn(a.balance)));
+  // 2 receivables counted now
+  const recv=S.receivables.filter(r=>r.basis==="now"&&!inc.has(r.id)&&Math.round(rAmt(r))!==0).sort((a,b)=>rAmt(b)-rAmt(a));
+  const recvRows=recv.map(r=>sub(esc(r.name)+(r.kind==="prepaid"?" (prepaid)":""),sgn(rAmt(r))));
+  // 3 card and other dues
+  const dues=S.payables.filter(p=>Math.round(owed(p))!==0).sort((a,b)=>owed(b)-owed(a));
+  const dueRows=dues.map(p=>sub(esc(nm(p)),fmt(owed(p)),p.kind==="card"&&N(p.billed)>0.5&&N(p.unbilled)>0.5?`<div class="kv" style="padding-left:2.4em;border:0;padding-top:0"><span class="muted small">${fmt(p.billed)} billed, ${fmt(p.unbilled)} this cycle</span><span></span></div>`:""));
+  // 4 this month's plan still to pay
+  const ex=S.budgets.filter(b=>b.kind==="exp"&&!b.recoverFrom),iv=S.budgets.filter(b=>b.kind==="inv");
+  const sum=(a,f)=>a.reduce((x,y)=>x+f(y),0),exB=sum(ex,avail),exS=sum(ex,spentOf),ivB=sum(iv,avail),ivS=sum(iv,spentOf);
+  const left=b=>Math.max(0,avail(b)-spentOf(b));
+  const planRows=[sub("Budgeted for "+mLabel(S.month),fmt(exB)),sub("Already spent","−"+fmt(Math.min(exS,exB))),
+    `<p class="muted small" style="margin:8px 0 2px 1.2em">Still to pay</p>`,...ex.filter(b=>left(b)>0.5).sort((a,b)=>left(b)-left(a)).map(b=>`<div class="kv" style="padding-left:2.4em;border:0;padding-top:2px;padding-bottom:2px"><span class="muted small">${esc(b.name)}</span><span class="muted small num">${fmt(left(b))}</span></div>`)];
+  const over=sum(ex,b=>Math.max(0,spentOf(b)-avail(b)));
+  const invRows=[sub("Planned for "+mLabel(S.month),fmt(ivB)),sub("Already invested","−"+fmt(Math.min(ivS,ivB))),...iv.filter(b=>left(b)>0.5).map(b=>`<div class="kv" style="padding-left:2.4em;border:0;padding-top:2px;padding-bottom:2px"><span class="muted small">${esc(b.name)}</span><span class="muted small num">${fmt(left(b))}</span></div>`)];
+  // 5 accrued income, 6 advance
+  const accRows=S.incomes.map(i=>{const r=S.receivables.find(x=>x.id===i.recvId),o=r?rAmt(r):0;return Math.round(o)?sub(esc(i.name)+(i.accrued.includes(S.month)?` for ${mLabel(S.month)}`:""),fmt(o)):""}).filter(Boolean);
+  const advRows=S.incomes.flatMap(i=>(i.advances||[]).map(v=>sub(`${esc(i.name)} received early, for ${mLabel(v.month)}`,fmt(v.amt))));
+  return `${back(NUM_LABEL())}<section class="heroNum"><p class="label">${esc(NUM_LABEL())}</p><p class="giant num">${sgn(t.liquid)}</p><p class="muted">What’s truly yours once this month’s plan is settled</p></section>
+  ${sec("Cash and bank","",t.bank,bankRows,"accounts")}
+  ${t.recvNow?sec("Money owed to you","+",t.recvNow,recvRows,"people","Long-term amounts (like overdraft principal held for someone) count in net worth only."):""}
+  ${t.accrued?sec("Income earned, not yet received","+",t.accrued,accRows,"plan"):""}
+  ${sec("Card and other dues","−",t.pay,dueRows,"accounts")}
+  ${sec("Still to spend this month","−",t.exp,planRows,"plan",over?`${fmt(over)} overspent on some lines has already left your bank, so it isn’t counted again here.`:"")}
+  ${t.inv?sec("Still to invest this month","−",t.inv,invRows,"plan"):""}
+  ${t.advance?sec("Income received in advance","−",t.advance,advRows,"plan","Already in your bank, but it belongs to a month that hasn’t started, so it isn’t yours to spend yet."):""}
+  <section class="card"><div class="row2"><span class="strong">${esc(NUM_LABEL())}</span><span class="num big gold" style="margin:0">${sgn(t.liquid)}</span></div>
+  <p class="muted small" style="margin:6px 0 0">${fmt(t.bank)}${t.recvNow?` + ${fmt(t.recvNow)}`:""}${t.accrued?` + ${fmt(t.accrued)}`:""} − ${fmt(t.pay)} − ${fmt(t.exp)}${t.inv?` − ${fmt(t.inv)}`:""}${t.advance?` − ${fmt(t.advance)}`:""}</p></section>
+  <p class="muted small" style="margin-top:14px">Investments, property, loans and the overdraft count in net worth, not here.</p>`;
 }
 function vNetWorth(){
   const t=totals(),g={anytime:0,locked:0,retire:0};S.holdings.forEach(h=>g[holdGroup(h)]+=N(h.value));
