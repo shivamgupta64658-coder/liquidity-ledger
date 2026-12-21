@@ -525,7 +525,7 @@ function vLedger(){
   const accOpts=`<option value="">All accounts and cards</option>${S.accounts.map(a=>`<option value="a:${a.id}" ${ledAcct==="a:"+a.id?"selected":""}>${esc(nm(a))}</option>`).join("")}${S.payables.map(p=>`<option value="p:${p.id}" ${ledAcct==="p:"+p.id?"selected":""}>${esc(nm(p))}</option>`).join("")}${S.loans.filter(isOD).map(L=>`<option value="l:${L.id}" ${ledAcct==="l:"+L.id?"selected":""}>${esc(L.name)}</option>`).join("")}`;
   return `${seg("ledFilter",ledFilter,[["all","All"],["out","Paid"],["in","Received"],["untagged",`Untagged${unt?` (${unt})`:""}`],["adj",`Adjustments${adj?` (${adj})`:""}`]])}
   <div style="display:flex;gap:8px;margin-top:8px"><select id="ledAcct" style="flex:2;padding:9px">${accOpts}</select><select id="ledOrder" style="flex:1;padding:9px"><option value="new" ${ledOrder==="new"?"selected":""}>Newest first</option><option value="old" ${ledOrder==="old"?"selected":""}>Oldest first</option></select></div>
-  <section><div class="list"><button class="row addrow" data-act="sms">Import bank SMS</button><button class="row addrow" data-act="add">Add transaction</button></div></section>
+  <section><div class="list"><button class="row addrow" data-act="sms">Import bank messages</button><button class="row addrow" data-act="add">Add transaction</button></div></section>
   <section><div class="list">${rows||`<div class="empty">${ledFilter==="untagged"?"Everything is tagged.":"No transactions here yet."}</div>`}
   ${list.length>ledLimit?`<button class="row addrow" data-act="more">Show more</button>`:""}</div>
   <p class="note">${ledAcct?"Pick one account or card to check it line by line against your bank or card statement. ":""}Tap any entry to change it; balances, budgets and receivables follow. Deleting an entry reverses its effect.</p></section>`;
@@ -782,6 +782,15 @@ function go(k){tab=ALIAS[k]||k;if(location.hash!=="#"+tab)history.replaceState(n
 const back=(title,to="home")=>`<a class="backlink" href="#" data-act="goto" data-id="${to}">${svg("back",20)}<span>Back</span></a>`;
 const money=(n,cls="")=>`<span class="num ${cls}">${sgn(n)}</span>`;
 
+/* card order: billed dues by earliest due date, then the rest by amount */
+const billedDue=p=>p.kind==="card"?N(p.billed):(p.due?N(p.amount):0);
+const notDue=p=>p.kind==="card"?N(p.unbilled):(p.due?0:N(p.amount));
+function dueSort(a,b){const ad=billedDue(a)>0.5&&a.due,bd=billedDue(b)>0.5&&b.due;if(ad&&bd)return a.due.localeCompare(b.due)||billedDue(b)-billedDue(a);if(ad)return -1;if(bd)return 1;return owed(b)-owed(a)}
+function dueText(p){const b=billedDue(p),u=notDue(p),parts=[];
+  if(b>0.5)parts.push(`${fmt(b)} due${p.due?" "+dShort(p.due):""}`);
+  if(u>0.5)parts.push(`${fmt(u)} ${p.kind==="card"?"this cycle, not due yet":"not due yet"}`);
+  return parts.join(" · ")||"Nothing owed"}
+function dueCls(p){if(!(billedDue(p)>0.5&&p.due))return"";const d=daysTo(p.due);return d<0?"down":d<=5?"gold":""}
 /* ---------- Home ---------- */
 function needsYou(){
   const out=[],unt=S.txns.filter(x=>x.tag.type==="untagged").length+(S.pendingStmts||[]).length;
@@ -819,8 +828,10 @@ function vInHand(){
   const recv=S.receivables.filter(r=>r.basis==="now"&&!inc.has(r.id)&&Math.round(rAmt(r))!==0).sort((a,b)=>rAmt(b)-rAmt(a));
   const recvRows=recv.map(r=>sub(esc(r.name)+(r.kind==="prepaid"?" (prepaid)":""),sgn(rAmt(r))));
   // 3 card and other dues
-  const dues=S.payables.filter(p=>Math.round(owed(p))!==0).sort((a,b)=>owed(b)-owed(a));
-  const dueRows=dues.map(p=>sub(esc(nm(p)),fmt(owed(p)),p.kind==="card"&&N(p.billed)>0.5&&N(p.unbilled)>0.5?`<div class="kv" style="padding-left:2.4em;border:0;padding-top:0"><span class="muted small">${fmt(p.billed)} billed, ${fmt(p.unbilled)} this cycle</span><span></span></div>`:""));
+  const dues=S.payables.filter(p=>Math.round(owed(p))!==0).sort(dueSort);
+  const dT=dues.reduce((a,p)=>a+billedDue(p),0),nT=dues.reduce((a,p)=>a+notDue(p),0);
+  const dueRows=[`<div class="kv" style="padding-left:1.2em"><span class="small">Due (billed)</span><span class="small num">${fmt(dT)}</span></div><div class="kv" style="padding-left:1.2em"><span class="small">Not due yet (this cycle)</span><span class="small num">${fmt(nT)}</span></div>`,
+    ...dues.map(p=>sub(esc(nm(p)),fmt(owed(p)),`<div class="kv" style="padding-left:2.4em;border:0;padding-top:0"><span class="small ${dueCls(p)||"muted"}">${dueText(p)}</span><span></span></div>`))];
   // 4 this month's plan still to pay
   const ex=S.budgets.filter(b=>b.kind==="exp"&&!b.recoverFrom),iv=S.budgets.filter(b=>b.kind==="inv");
   const sum=(a,f)=>a.reduce((x,y)=>x+f(y),0),exB=sum(ex,avail),exS=sum(ex,spentOf),ivB=sum(iv,avail),ivS=sum(iv,spentOf);
@@ -860,7 +871,7 @@ function vInbox(){
   <div class="chips">${withS?`<button class="chip solid" data-act="confirmall">Confirm ${withS} suggested</button>`:""}<button class="chip" data-act="sms">Import bank messages</button></div>
   <ul class="inbox">${ps.map(x=>{const p=srcObj(x.src).o;return `<li class="card"><div class="row2"><div><b>${esc(nm(p))} bill</b><p class="muted small">From your bank message${x.due?`, due ${dShort(x.due)}`:""}</p></div><span class="num">${fmt(x.amt)}</span></div>
     <p class="muted small" style="margin-top:8px">Suggested: set the billed amount to ${fmt(x.amt)}. Currently ${fmt(p.billed)} billed, ${fmt(p.unbilled)} this cycle.</p>
-    <div class="row2 gap"><button class="chip" style="flex:1" data-act="stmtskip" data-id="${x.id}">Ignore</button><button class="tick" aria-label="Update bill" data-act="stmtok" data-id="${x.id}">${svg("check",20)}</button></div></li>`}).join("")}${list.map(t=>{const s=suggestFor(t);return `<li class="card"><div class="row2"><div><b>${esc(t.note||(t.dir==="out"?"Payment":"Money in"))}</b><p class="muted small">${esc(srcName(t.src))}, ${dShort(t.date)}</p>${t.gapCash>0.5?`<p class="small up">The card received ${fmt(t.gapCash)} more than you paid: saved as cashback when you confirm.</p>`:""}</div><span class="num ${t.dir==="out"?"down":"up"}">${t.dir==="out"?"−":"+"}${fmt(t.amt)}</span></div>
+    <div class="row2 gap"><button class="chip" style="flex:1" data-act="stmtskip" data-id="${x.id}">Ignore</button><button class="tick" aria-label="Update bill" data-act="stmtok" data-id="${x.id}">${svg("check",20)}</button></div></li>`}).join("")}${list.map(t=>{const s=suggestFor(t);return `<li class="card"><div class="row2"><div><b>${esc(t.note||(t.dir==="out"?"Payment":"Money in"))}</b><p class="muted small">${esc(srcName(t.src))}, ${dShort(t.date)}</p>${t.maybeDup&&S.txns.some(y=>y.id===t.maybeDup)?(()=>{const m=S.txns.find(y=>y.id===t.maybeDup);return `<p class="small gold">Looks like the ${fmt(m.amt)} you added by hand on ${dShort(m.date)}${m.note?` (${esc(m.note)})`:""}.</p><button class="chip" data-act="dupdel" data-id="${t.id}" style="margin-top:6px">Same one, discard this</button>`})():""}${t.gapCash>0.5?`<p class="small up">The card received ${fmt(t.gapCash)} more than you paid: saved as cashback when you confirm.</p>`:""}</div><span class="num ${t.dir==="out"?"down":"up"}">${t.dir==="out"?"−":"+"}${fmt(t.amt)}</span></div>
     <div class="row2 gap"><button class="chip" data-act="split" data-id="${t.id}" style="flex:0 0 auto;padding:0 12px">Split</button><select id="sg_${t.id}" aria-label="What was this">${s?"":`<option value="" selected disabled>What was this?</option>`}${tagOptions(t.dir,s).replace(/<option value="(?:new|newin|fnew|onew|u)"[^>]*>[^<]*<\/option>/g,"")}</select><button class="tick" aria-label="Confirm" data-confirm="${t.id}">${svg("check",20)}</button></div></li>`}).join("")||`<li class="card quiet">New bank messages appear here after you import them from your Shortcut file.</li>`}</ul>`;
 }
 function retag(t,tv){applyTxn(t,-1);t.tag=tagFrom(tv,t.dir,t.date);delete t.split;delete t.srcSplit;applyTxn(t,1);if(t.note&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(t.note)]=tv}
@@ -893,7 +904,7 @@ function personSheet(k){
   const hist=[...p.recv.flatMap(r=>r.entries.map(e=>({...e,src:r.name,sign:1}))),...p.pay.map(x=>({amt:-owed(x),date:x.due||"",note:"you owe: "+x.name,src:x.name}))].sort((a,b)=>String(b.date).localeCompare(String(a.date))).slice(0,20);
   const r0=p.recv.find(r=>r.basis!=="lt")||p.recv[0];
   open(`<h3>${esc(p.name)}</h3><p class="num big ${p.net>0?"up":p.net<0?"down":"muted"}" style="margin:0">${fmt(Math.abs(p.net))}</p><p class="muted small" style="margin-top:2px">${Math.round(p.net)===0?"All square":p.net>0?"owes you":"you owe"}</p>
-    <div class="grid2" style="margin-top:14px"><button class="btn primary" id="pb">They paid me</button><button class="btn" id="pf">I paid for them</button><button class="btn" id="pm">They owe more</button><button class="btn" id="pg">Money I hold for them</button></div>
+    <div class="grid2" style="margin-top:14px"><button class="btn primary" id="pb">They paid me</button><button class="btn" id="pf">I paid for them</button><button class="btn" id="pm">They owe more</button><button class="btn" id="pg">Money I hold for them</button>${r0&&p.net>0.5?`<button class="btn" id="pw" style="grid-column:1/-1">Write off part of it</button>`:""}</div>
     ${p.recv.length+p.pay.length>1?`<h3 style="margin-top:18px;font-size:1rem">Made up of</h3><div class="entries">${p.recv.map(r=>`<div data-r="${r.id}" style="cursor:pointer"><span>${esc(r.name)}${r.basis==="lt"?" (long-term)":""}</span><span>${pm(rAmt(r))}</span></div>`).join("")}${p.pay.map(x=>`<div data-p="${x.id}" style="cursor:pointer"><span>You owe: ${esc(x.name)}</span><span>−${fmt(owed(x))}</span></div>`).join("")}</div>`:""}
     <h3 style="margin-top:18px;font-size:1rem">History</h3><div class="entries">${hist.map(e=>`<div><span>${dShort(e.date)||"opening"}${e.note?", "+esc(e.note):""}</span><span class="${e.amt<0?"down":"up"}">${pm(e.amt)}</span></div>`).join("")||`<p class="muted small">Nothing yet.</p>`}</div>
     <div class="btns">${r0?`<button class="btn" id="pd">Details</button>`:""}<button class="btn" data-close>Close</button></div>`,()=>{
@@ -902,6 +913,7 @@ function personSheet(k){
     $("pm").onclick=()=>{if(r0)editRecv(r0.id);else{S.receivables.push({id:uid(),name:p.name,note:"",basis:"now",entries:[]});save();editRecv(S.receivables[S.receivables.length-1].id)}};
     $("pg").onclick=()=>addFlow({choice:"else",personPay:(p.pay[0]||{}).id,personName:p.name});
     $("pd")&&($("pd").onclick=()=>editRecv(r0.id));
+    $("pw")&&($("pw").onclick=()=>{preState=null;writeOff((p.recv.filter(r=>r.basis!=="lt"&&rAmt(r)>0.5).sort((a,b)=>rAmt(b)-rAmt(a))[0]||r0).id)});
     sheet.querySelectorAll("[data-r]").forEach(el=>el.onclick=()=>editRecv(el.dataset.r));
     sheet.querySelectorAll("[data-p]").forEach(el=>el.onclick=()=>editPay(el.dataset.p));
   });
@@ -926,11 +938,11 @@ function vPlan(){
 
 /* ---------- Accounts ---------- */
 function vAccounts(){
-  const t=totals(),cards=S.payables.filter(p=>p.kind==="card"),loans=S.loans;
+  const t=totals(),cards=S.payables.filter(p=>p.kind==="card").sort(dueSort),loans=S.loans;
   const grp=(title,total,inner,addAct,addLabel,extra="")=>`<section class="card list0"><h2 class="sub in row2"><span>${title}</span><span>${total}</span></h2>${inner}${extra}${addAct?`<button class="linkrow" data-act="${addAct}">${addLabel} ${svg("plus",16)}</button>`:""}</section>`;
   const r=(act,id,name,sub,amt,cls="",bar="")=>`<button class="prow" data-act="${act}" data-id="${id}"><span class="grow"><b>${esc(name)}</b><span class="muted small">${sub}</span>${bar}</span><span class="num ${cls}">${amt}</span></button>`;
   const cardRow=p=>{const b=N(p.billed),u=N(p.unbilled),lim=N(p.limit),use=lim?(b+u)/lim*100:null;
-    const sub=[b?`${fmt(b)} due${p.due?" "+dShort(p.due):""}`:"",u?`${fmt(u)} this cycle`:"",!b&&!u?"Nothing owed":""].filter(Boolean).join(", ");
+    const sub=`<span class="${dueCls(p)}">${dueText(p)}</span>`;
     return r("cardh",p.id,nm(p),sub,fmt(b+u),b&&p.due&&daysTo(p.due)<=5?"down":"",lim?`<span class="bar"><i class="${use>30?"goldbg":"upbg"}" style="width:${Math.min(100,use)}%"></i></span>`:"")};
   const loanRow=L=>{if(isOD(L)){const lim=odLimit(L),u=N(L.used),who=S.receivables.find(x=>x.id===L.onBehalf);return r("loan",L.id,L.name,`${who?"For "+esc(pName(who))+", ":""}${sgn(lim-u)} available`,fmt(u),u>lim?"down":"",`<span class="bar"><i class="${u>lim?"downbg":"upbg"}" style="width:${lim?Math.min(100,u/lim*100):0}%"></i></span>`)}
     const a=loanAhead(L);return r("loan",L.id,L.name,a.stuck?"EMI doesn’t cover interest":`${fmt(L.emi)} EMI, ${a.rows.length} left`,fmt(loanBal(L)))};
@@ -939,7 +951,7 @@ function vAccounts(){
   const hSec=(k,l)=>hg[k].length?`<p class="muted small sublabel">${l} · ${fmt(hg[k].reduce((a,h)=>a+N(h.value),0))}</p>${hg[k].map(hRow).join("")}`:"";
   return `<header class="pagehead"><h1 class="title">Accounts</h1></header>
   ${grp("Bank and cash",fmt(t.bank),S.accounts.map(a=>r("accth",a.id,nm(a),"",fmt(a.balance),a.balance<0?"down":"")).join(""),"acct","Add account")}
-  ${grp("Cards",cards.length?fmt(cards.reduce((a,p)=>a+owed(p),0))+" owed":"",cards.map(cardRow).join(""),"pay","Add card")}
+  ${grp("Cards",cards.length?fmt(cards.reduce((a,p)=>a+owed(p),0))+" owed":"",(cards.length?`<div class="row2 small" style="padding:8px 0;border-bottom:1px solid var(--line)"><span>Due <b class="num">${fmt(cards.reduce((a,p)=>a+billedDue(p),0))}</b></span><span class="muted">Not due yet <b class="num">${fmt(cards.reduce((a,p)=>a+notDue(p),0))}</b></span></div>`:"")+cards.map(cardRow).join(""),"pay","Add card")}
   ${grp("Loans",loans.length?fmt(t.loans+t.od):"",loans.map(loanRow).join(""),"loan","Add loan",`<button class="linkrow" data-act="od">Add overdraft or flexi loan ${svg("plus",16)}</button>`)}
   ${grp("Investments",fmt(t.ltInv),hSec("anytime","Available anytime")+hSec("locked","Locked until a date")+hSec("retire","For retirement")||`<p class="muted pad">Import your mutual funds or add PF, PPF, NPS and others.</p>`,"hold","Add investment",`<button class="linkrow" data-act="cas">Import mutual funds (CAS) ${svg("plus",16)}</button>`)}
   ${grp("Property and assets",fmt(t.prop),S.properties.map(p=>r("prop",p.id,p.name,`Cost ${fmt(p.cost)}`,fmt(propVal(p)))).join(""),"prop","Add property or asset")}`;
@@ -951,7 +963,7 @@ function addFlow(pre={}){
   if(!S)return;let choice=pre.choice||"spent";
   const people=()=>{const inc=incomeRecvIds();return S.receivables.filter(r=>r.kind!=="prepaid"&&!inc.has(r.id))};
   open(`<div class="addtop"><label for="a" class="muted small">Amount</label><div class="amtwrap num">₹<input id="a" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-    <div class="grid2" style="margin-top:6px">${srcSelect("src","From / into",{cards:true})}${field("d","Date",today(),"date")}</div>
+    <div class="grid2" style="margin-top:6px">${srcSelect("src","From / into",{cards:true,people:true})}${field("d","Date",today(),"date")}</div>
     ${field("nt","Note (optional)","")}
     <h3 style="margin:14px 0 8px">What was this?</h3><div class="choices">${CHOICES.map(([k,t,s])=>`<button type="button" class="choice" data-c="${k}" aria-pressed="${k===choice}"><b>${t}</b><span>${s}</span></button>`).join("")}</div>
     <div id="fu" style="margin-top:12px"></div>
@@ -977,6 +989,7 @@ function addFlow(pre={}){
     sheet.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{choice=b.dataset.c;draw()});draw();$("a").focus();
     $("ok").onclick=()=>{const a=num("a"),src=val("src"),d=val("d")||today(),note=val("nt").trim(),dir=dirOf(choice);
       if(!a){$("a").focus();return}if(!src){alert("Choose the account it was paid from or received into.");return}
+      if(src.startsWith("r:")&&!["spent","for","card"].includes(choice)){alert("“Paid by someone” works for spends and payments. For money coming in, choose your account.");return}
       let tv;
       if(["spent","refund","paid","card"].includes(choice)){tv=readTag("tg",dir);if(tv==null)return}
       if(choice==="back"||choice==="for"||choice==="else"){let id=val("ps");if(id==="__new"){const n=val("psN").trim();if(!n){alert("Enter their name.");return}
@@ -986,6 +999,8 @@ function addFlow(pre={}){
         addTxn({date:d,amt:a,dir:"out",src,tag:{type:"contra"},note:note||"Moved to "+srcName(to)});addTxn({date:d,amt:a,dir:"in",src:to,tag:{type:"contra"},note:note||"Moved from "+srcName(src)});
         return done(`Moved ${fmt(a)} to ${srcName(to)}`)}
       const pp=choice==="spent"?readPrepaid(tv,a):null;
+      if(src.startsWith("r:")){const r=S.receivables.find(x=>"r:"+x.id===src);addTxn({date:d,amt:a,dir,src:"none",tag:pp||tagFrom(tv,dir,d),note:note||("Paid by "+(r?r.name:"someone")),deltas:[{t:src,d:-a}],paidBy:src.slice(2)});
+        if(note&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(note)]=tv;return done(`Paid by ${r?r.name:"someone"}: ${fmt(a)}`)}
       addTxn({date:d,amt:a,dir,src,tag:pp||tagFrom(tv,dir,d),note});
       if(choice==="card"&&tv.startsWith("c:")&&$("gapW")){const cp=S.payables.find(p=>"c:"+p.id===tv);applyGap($("gapW"),cp,a,d)}
       if(note&&/^[bhi]:/.test(tv))S.merchantMap[mKeyOf(note)]=tv;
@@ -1035,11 +1050,13 @@ const chk=(id,label,on)=>`<div class="toggle"><input type="checkbox" id="${id}" 
 const confirmDel=(name,fn)=>{if(confirm(`Remove ${name}?`)){fn();done(`Removed ${name}`)}};
 
 /* where money came from or went: never pre-selected */
-function srcSelect(id,label,{cards=true,none=true,cur=""}={}){
+function srcSelect(id,label,{cards=true,none=true,cur="",people=false}={}){
+  const ppl=people?S.receivables.filter(r=>r.kind!=="prepaid"&&r.basis!=="lt"&&!S.incomes.some(i=>i.recvId===r.id)&&rAmt(r)>0.5):[];
   return `<label class="f"><span>${label}</span><select id="${id}"><option value="" ${cur?"":"selected"} disabled>Choose…</option>
   <optgroup label="Bank and cash">${S.accounts.map(a=>`<option value="a:${a.id}" ${cur==="a:"+a.id?"selected":""}>${esc(nm(a))} (${fmt(a.balance)})</option>`).join("")}</optgroup>
   ${cards&&S.payables.length?`<optgroup label="Cards and dues">${S.payables.map(p=>`<option value="p:${p.id}" ${cur==="p:"+p.id?"selected":""}>${esc(nm(p))}</option>`).join("")}</optgroup>`:""}
   ${S.loans.some(isOD)?`<optgroup label="Overdraft">${S.loans.filter(isOD).map(L=>`<option value="l:${L.id}" ${cur==="l:"+L.id?"selected":""}>${esc(L.name)} (${fmt(odLimit(L)-N(L.used))} available)</option>`).join("")}</optgroup>`:""}
+  ${ppl.length?`<optgroup label="Paid by someone, from what they owe me">${ppl.map(r=>`<option value="r:${r.id}" ${cur==="r:"+r.id?"selected":""}>${esc(r.name)} (${fmt(rAmt(r))})</option>`).join("")}</optgroup>`:""}
   ${none?`<option value="none" ${cur==="none"?"selected":""}>Already reflected in my balance</option>`:""}</select></label>`;
 }
 function tagOptions(dir,cur){
@@ -1096,7 +1113,7 @@ function act(kind,id,ds){
   ({acct:()=>editAccount(id),recv:()=>editRecv(id),pay:()=>editPay(id),budget:()=>editBudget(id,ds.kind),income:()=>editIncome(id),
     tx:()=>editTxn(id),add:()=>addFlow(),sms:importSMS,stmt:()=>confirmStmt(id),showzeros:showZeros,newmonth:newMonth,
     snap:snapSheet,snapitem:()=>snapItem(id),goto:()=>go(id),undo:()=>{const i=+id,n=hist.length-i;if(confirm(n>1?`Undo “${hist[i].label}” and the ${n-1} later action${n>2?"s":""}?`:`Undo “${hist[i].label}”?`))undoTo(i)},
-    untagged:()=>go("inbox"),settings:settingsSheet,split:()=>splitSheet(id),cat:()=>catSheet(id),accth:()=>acctSheet(id),cardh:()=>cardSheet(id),stmtok:()=>{const x=(S.pendingStmts||[]).find(y=>y.id===id),p=x&&srcObj(x.src).o;if(!p)return;withHist(`Updated ${p.name} bill`,()=>{setBill(p,x.amt,x.due,stmtDate(p)||today());S.pendingStmts=S.pendingStmts.filter(y=>y!==x)})},
+    untagged:()=>go("inbox"),settings:settingsSheet,dupdel:()=>{const t=S.txns.find(x=>x.id===id);if(t)withHist("Discarded a duplicate message",()=>removeTxn(t))},split:()=>splitSheet(id),cat:()=>catSheet(id),accth:()=>acctSheet(id),cardh:()=>cardSheet(id),stmtok:()=>{const x=(S.pendingStmts||[]).find(y=>y.id===id),p=x&&srcObj(x.src).o;if(!p)return;withHist(`Updated ${p.name} bill`,()=>{setBill(p,x.amt,x.due,stmtDate(p)||today());S.pendingStmts=S.pendingStmts.filter(y=>y!==x)})},
     stmtskip:()=>withHist("Ignored a bill message",()=>{S.pendingStmts=(S.pendingStmts||[]).filter(y=>y.id!==id)}),exitdemo:exitDemo,person:()=>personSheet(id),confirmall:confirmAll,more:()=>{ledLimit+=100;render()},
     mkbudget:()=>withHist(`Made ${id} a monthly line`,()=>S.budgets.push({id:uid(),kind:"exp",name:id,budget:N(ds.avg),carryOn:true,carryIn:0})),
     hold:()=>editHolding(id),cas:importCAS,prop:()=>editProp(id),loan:()=>{const L=S.loans.find(x=>x.id===id);isOD(L)?editOD(id):editLoan(id)},od:()=>editOD(),import:importBackup,export:exportBackup,
@@ -1139,10 +1156,11 @@ function editRecv(id){
     <div id="moveW" hidden>${sel("to","Move to",[...others,["__new","Someone new…"]],"__new")}<div id="newW">${field("newName","Their name")}</div>
       <p class="note">Knocks this amount off ${esc(r.name)} and adds it to the person you choose, like salary or lease paid into a family member’s account.</p></div>
     <button class="btn primary" id="add" style="width:100%;margin-top:6px" disabled>Choose where it was received</button>
-    ${field("note","Note",r.note||"")}${sel("basis","How to count it",BASIS,r.basis)}
+    ${field("rn","Name",r.name)}${field("note","Note",r.note||"")}${sel("basis","How to count it",BASIS,r.basis)}
+    ${others.length?`<details style="margin-top:8px"><summary class="sub">Merge into someone else</summary>${sel("mg","Merge ${esc(r.name)} into",others,others[0][0])}<p class="note">Moves all of ${esc(r.name)}’s history and links (plan lines, overdraft) into the person you choose, then removes ${esc(r.name)}.</p><button class="btn wide" id="mgo">Merge</button></details>`:""}
     <div class="entries">${r.entries.slice(-15).map(e=>`<div><span>${dShort(e.date)||"opening"}${e.note?", "+esc(e.note):""}</span><span class="${e.amt<0?"minus":"plus"}">${pm(e.amt)}</span></div>`).join("")}</div>
     <button class="btn" id="toPre" style="width:100%;margin-top:10px">This is a prepaid expense (gym, Fastag…)</button>
-    <div class="btns"><button class="btn danger" id="del">Remove</button><button class="btn" id="save">Save note and counting</button></div>`,()=>{
+    <div class="btns"><button class="btn danger" id="del">Remove</button><button class="btn" id="save">Save</button></div>`,()=>{
     $("toPre").onclick=()=>{r.kind="prepaid";r.basis="now";editPrepaid(r,lines)};
     const mis=()=>{const a=num("b"),box=$("misW");if(mode!=="got"||!a||owedNow<=0){box.innerHTML="";return}
       if(a>owedNow+0.5)box.innerHTML=sel("ex",`The extra ${fmt(a-owedNow)} is`,[["income","Mine to keep (other income)"],["ahead","Paid ahead (stays on their account)"]],"income");
@@ -1155,7 +1173,8 @@ function editRecv(id){
     sheet.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>setMode(b.dataset.m));
     ["b","into","to","newName","d"].forEach(k=>{$(k).oninput=upd;$(k).onchange=upd});
     $("to").addEventListener("change",()=>$("newW").hidden=val("to")!=="__new");
-    const meta=()=>{r.note=val("note").trim();r.basis=val("basis")};
+    const meta=()=>{r.note=val("note").trim();r.basis=val("basis");const n=val("rn").trim();if(n)r.name=n};
+    $("mgo")&&($("mgo").onclick=()=>{const t=S.receivables.find(x=>x.id===val("mg"));if(!t||!confirm(`Merge ${r.name} (${fmt(rAmt(r))}) into ${t.name} (${fmt(rAmt(t))})?`))return;mergeRecv(r,t);done(`Merged ${r.name} into ${t.name}`)});
     $("add").onclick=()=>{const a=num("b"),d=val("d")||today();if(!a)return;meta();
       if(mode==="got"){const src=val("into"),ex=$("ex")?val("ex"):null,wo=$("wo")?.checked;
         if(ex==="income"){addTxn({date:d,amt:owedNow,dir:"in",src,tag:{type:"recv",id:r.id},note:r.name});addTxn({date:d,amt:a-owedNow,dir:"in",src,tag:{type:"income",head:"Other income"},note:"Extra from "+r.name})}
@@ -1246,6 +1265,29 @@ function splitSheet(id,rows){
   });
 }
 
+/* ---------- people: merge, write off ---------- */
+function mergeRecv(a,b){
+  b.entries.push(...a.entries.map(e=>({...e,note:(e.note?e.note+" ":"")+"(was "+a.name+")"})));
+  S.txns.forEach(t=>{const g=t.tag;if((g.type==="recv"||g.type==="for")&&g.id===a.id)g.id=b.id;if(g.type==="prepay"&&g.prepaid===a.id)g.prepaid=b.id;if(t.recover===a.id)t.recover=b.id;
+    (t.deltas||[]).forEach(x=>{if(x.t==="r:"+a.id)x.t="r:"+b.id})});
+  S.budgets.forEach(x=>{if(x.recoverFrom===a.id)x.recoverFrom=b.id});
+  S.loans.forEach(L=>{if(L.onBehalf===a.id)L.onBehalf=b.id;if(L.principalRecv===a.id)L.principalRecv=b.id});
+  S.incomes.forEach(i=>{if(i.recvId===a.id)i.recvId=b.id});
+  S.receivables=S.receivables.filter(x=>x!==a);
+}
+function writeOff(rid){
+  const r=S.receivables.find(x=>x.id===rid);if(!r)return;const owe=rAmt(r);
+  open(`<h3>Write off from ${esc(r.name)}</h3><p class="muted small" style="margin-top:0">${esc(r.name)} owes you ${fmt(owe)}. The amount you write off stops being owed and is counted as your own expense. No money moves.</p>
+    ${field("a","Amount to write off",owe>0?Math.round(owe*100)/100:"","number","amount")}
+    <label class="f"><span>Count it as</span><select id="tg">${gapLineOpts()}</select></label>
+    ${field("d","Date",today(),"date")}${field("nt","Note",`${r.name} written off`)}
+    <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">Write off</button></div>`,()=>{
+    $("ok").onclick=()=>{const a=num("a");if(!a)return;const d=val("d")||today();
+      addTxn({date:d,amt:a,dir:"out",src:"none",tag:tagFrom(val("tg"),"out",d),note:val("nt").trim()||`${r.name} written off`,deltas:[{t:"r:"+r.id,d:-a}],writeOff:r.id});
+      done(`Wrote off ${fmt(a)} from ${r.name}`)};
+  });
+}
+
 /* ---------- drill down: every entry behind one category ---------- */
 function catSheet(key){
   const [kind,name,span]=String(key).split("|"),parts=(span||"").split(",");
@@ -1258,7 +1300,7 @@ function catSheet(key){
   const list=S.txns.filter(match).sort((a,b)=>b.date.localeCompare(a.date)||N(b.created)-N(a.created));
   const amtOf=t=>t.tag.type==="prepay"?N(t.tag.share):(t.dir==="out"?t.amt:-t.amt);
   const total=list.reduce((a,t)=>a+amtOf(t),0);
-  const via=t=>t.src!=="none"?srcName(t.src):(t.deltas||[]).some(x=>String(x.t).startsWith("r:"))?"from prepaid":t.adjust?"correction":"no account (already in balance)";
+  const via=t=>t.src!=="none"?srcName(t.src):t.paidBy?"paid by "+((S.receivables.find(r=>r.id===t.paidBy)||{}).name||"someone"):t.writeOff?"written off from "+((S.receivables.find(r=>r.id===t.writeOff)||{}).name||"someone"):(t.deltas||[]).some(x=>String(x.t).startsWith("r:"))?"from prepaid":t.adjust?"correction":"no account (already in balance)";
   const by={};list.forEach(t=>{const k=via(t);by[k]=(by[k]||0)+amtOf(t)});
   open(`<h3>${esc(name)}</h3><p class="num big" style="margin:0">${fmt(total)}</p>
     <p class="muted small" style="margin:4px 0 0">${list.length} entr${list.length===1?"y":"ies"}, ${kind==="d"?`${dShort(parts[0])} to ${dShort(parts[1])}`:parts.map(mLabel).join(", ")}</p>
@@ -1740,7 +1782,7 @@ function smsAmount(t){
   return m?N(m[1]):0;
 }
 function smsLast4(t){
-  const m=/ending(?: with| in)?\s*[x*.]*\s*(\d{4})\b/i.exec(t)||/(?:a\/c|acct|account|\bac\b|card|cc)[^0-9]{0,25}?(?:x|\*|\.)+\s*(\d{3,4})\b/i.exec(t)||/(?:x{2,}|\*{1,}|\.{2,})(\d{3,4})\b/i.exec(t)||/\b(?:card|a\/c|ac)\s*(?:no\.?\s*)?(?:ending(?: with)?\s*)?(\d{4})\b/i.exec(t)||/\bx(\d{4})\b/i.exec(t);
+  const m=/ending(?: with| in)?\s*[x*.]*\s*(\d{4})\b/i.exec(t)||/(?:a\/c|acct|account|\bac\b|card|cc)[^0-9]{0,25}?(?:x|\*|\.{2,})+\s*(\d{3,4})\b/i.exec(t)||/(?:x{2,}|\*{1,}|\.{2,})(\d{3,4})\b/i.exec(t)||/\b(?:card|a\/c|ac)\s*(?:no\.?\s*)?(?:ending(?: with)?\s*)?(\d{4})\b/i.exec(t)||/\bx(\d{4})\b/i.exec(t);
   return m?m[1]:"";
 }
 function smsMerchant(t){
@@ -1781,9 +1823,9 @@ function guessTag(x){
   return"u";
 }
 function importSMS(){
-  open(`<h3>Import bank SMS</h3>
-    <p class="note" style="margin-top:0">Choose the text file your iPhone Shortcut saves bank messages to, or paste messages below (one per paragraph). Everything is read on this device.</p>
-    <button class="btn primary" id="file" style="width:100%">Choose SMS file</button>
+  open(`<h3>Import bank messages</h3>
+    <p class="note" style="margin-top:0">Choose the text file your iPhone Shortcuts save bank SMS and emails to, or paste messages below (one per paragraph). Everything is read on this device.</p>
+    <button class="btn primary" id="file" style="width:100%">Choose messages file</button>
     <label class="f"><span>Or paste messages</span><textarea id="paste" rows="4" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font:inherit;color:inherit"></textarea></label>
     <button class="btn" id="read" style="width:100%">Read pasted messages</button>
     <div id="res"></div><div class="btns"><button class="btn" data-close>Close</button></div>`,()=>{
@@ -1796,26 +1838,59 @@ const isCardCredit=x=>x.dir==="in"&&String(x.src).startsWith("p:")&&/payment|pai
 const nearDays=(a,b)=>Math.abs((parseD(a)-parseD(b))/864e5)<=3;
 function amtPair(credit,debit){const g=N(credit)-N(debit);return g>-0.5&&g<=Math.max(1,Math.min(1000,N(debit)*0.02))}
 function pairWith(x,list){const xc=isCardCredit(x);return list.find(y=>!y.paired&&y!==x&&nearDays(y.date,x.date)&&(xc?y.dir==="out"&&String(y.src).startsWith("a:")&&amtPair(x.amt,y.amt):isCardCredit(y)&&x.dir==="out"&&amtPair(y.amt,x.amt)))}
+
+/* ---------- messages from SMS and email: clean, fingerprint, de-duplicate ---------- */
+function cleanMsg(text,ch){
+  let t=String(text);
+  if(ch==="email"){t=t.replace(/^\s*(EMAIL|Subject:)\s*/i,"").replace(/<style[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;/g," ").replace(/&amp;/g,"&").replace(/&#8377;|&#x20b9;/gi,"₹");
+    t=t.replace(/\b(dear|hello|hi)\b[^,.\n]{0,40}[,.]/i," ");
+    const cut=t.search(/\b(this is a (system|computer)[- ]generated|disclaimer|do not reply|regards\b|please do not|to unsubscribe|never share your)\b/i);if(cut>80)t=t.slice(0,cut);
+    t=t.slice(0,900)}
+  return t.replace(/\s+/g," ").trim();
+}
+function refOf(t){t=t||"";const m=/(?:upi\s*ref(?:erence)?(?:\s*no\.?)?|ref(?:erence)?\s*(?:no\.?|number|#)?|rrn|utr(?:\s*no\.?)?|txn\s*id|transaction\s*id)\s*(?:is\s*)?[:#.\-]?\s*([A-Z0-9]{8,22})/i.exec(t);if(m&&/\d{6}/.test(m[1]))return m[1].toUpperCase();const u=/UPI\/[A-Z0-9]{2,5}\/(\d{12})/i.exec(t);return u?u[1]:""}
+const chOf=t=>t.ch||(t.sms?["sms"]:["manual"]);
+function sameTxn(a,b,days=1){
+  if(a.dir!==b.dir||Math.abs(N(a.amt)-N(b.amt))>0.01)return false;
+  if(a.ref&&b.ref)return a.ref===b.ref;
+  if(a.src&&b.src&&a.src!==b.src)return false;
+  if((!a.src||!b.src)&&a.last4&&b.l4&&a.last4!==b.l4)return false;
+  return Math.abs((parseD(a.date)-parseD(b.date))/864e5)<=days;
+}
+
 function review(raw){
   const seen=new Set(S.smsSeen),stmts=[],res=[],skipped=[];
   for(const {ts,text} of smsSplit(raw)){
-    const t=text.replace(/\s+/g," ").trim(),h=smsHash(t);if(seen.has(h)){res.push({dupe:true});continue}
+    const ch=/^\s*(EMAIL|Subject:)/i.test(text)?"email":"sms",t=cleanMsg(text,ch),h=smsHash(t);if(seen.has(h)){res.push({dupe:true});continue}
     const st=parseStatement(t);
     if(st){const src=matchSrc(st.last4);if(src.startsWith("p:")){stmts.push({...st,h,src,text:t});continue}}
-    const one=parseSMS(t);if(one.res.length){const x=one.res[0];if(!smsDate(t))x.date=smsDate(ts)||x.date;x.dir=x.dir==="debit"?"out":"in";res.push(x)}else skipped.push(t);
+    const one=parseSMS(t);if(one.res.length){const x=one.res[0];x.ch=ch;x.ref=refOf(t);if(!smsDate(t))x.date=smsDate(ts)||x.date;x.dir=x.dir==="debit"?"out":"in";res.push(x)}else skipped.push(t);
   }
   const all=res.filter(x=>!x.dupe),dupes=res.length-all.length,box=$("res");
   all.forEach(x=>x.src=matchSrc(x.last4));
   let matched=0;all.filter(isCardCredit).forEach(c=>{const d=pairWith(c,all);if(d){d.pairCard=c.src.slice(2);d.gapCash=Math.round((c.amt-d.amt)*100)/100;c.paired=true;matched++}});
-  const fresh=all.filter(x=>!x.paired);
-  if(!fresh.length&&!stmts.length&&!matched){box.innerHTML=`<div class="warnbox">${dupes?`All ${dupes} transactions were already imported or skipped earlier. `:"No bank transactions found. "}${skipped.length?`${skipped.length} other messages (OTPs, offers, reminders) were skipped.`:""}</div>`;return}
+  /* the same transaction often arrives twice: once by SMS, once by email. Keep one. */
+  let twins=0;const kept=[],recent=S.txns.filter(t=>!t.adjust&&daysTo(t.date)>-20);
+  for(const x of all.filter(x=>!x.paired)){
+    const sameRef=y=>x.ref&&y.ref===x.ref&&Math.abs(N(y.amt)-N(x.amt))<0.01;
+    const inBatch=kept.find(k=>sameRef(k)||(k.ch!==x.ch&&!(k.chs||[]).includes(x.ch)&&sameTxn(k,{...x,l4:x.last4},1)));
+    if(inBatch){inBatch.chs=[...new Set([...(inBatch.chs||[inBatch.ch]),x.ch])];if(!inBatch.merchant&&x.merchant)inBatch.merchant=x.merchant;if(!inBatch.ref)inBatch.ref=x.ref;x.twin=true;twins++;continue}
+    const old=recent.find(t=>{const c=chOf(t);return sameRef(t)||(!c.includes(x.ch)&&!c.includes("manual")&&sameTxn({...x,l4:x.last4},t,1))});
+    if(old){old.ch=[...new Set([...chOf(old),x.ch])];if(!old.note&&x.merchant)old.note=x.merchant;if(!old.ref&&x.ref)old.ref=x.ref;x.twin=true;twins++;continue}
+    const man=recent.find(t=>chOf(t).includes("manual")&&t.src===x.src&&sameTxn({...x,l4:x.last4},t,2));
+    if(man)x.maybeDup=man.id;
+    kept.push(x);
+  }
+  all.filter(x=>x.twin).forEach(x=>S.smsSeen.push(x.h));if(twins)save();
+  const fresh=kept;
+  if(!fresh.length&&!stmts.length&&!matched&&!twins){box.innerHTML=`<div class="warnbox">${dupes?`All ${dupes} transactions were already imported or skipped earlier. `:"No bank transactions found. "}${skipped.length?`${skipped.length} other messages (OTPs, offers, reminders) were skipped.`:""}</div>`;return}
   const srcOpts=cur=>`<option value="">Choose account or card</option><optgroup label="Bank and cash">${S.accounts.map(a=>`<option value="a:${a.id}" ${cur==="a:"+a.id?"selected":""}>${esc(nm(a))}</option>`).join("")}</optgroup>${S.payables.length?`<optgroup label="Cards">${S.payables.map(p=>`<option value="p:${p.id}" ${cur==="p:"+p.id?"selected":""}>${esc(nm(p))}</option>`).join("")}</optgroup>`:""}`;
   box.innerHTML=`<h3 style="margin-top:16px">${fresh.length} new transaction${fresh.length===1?"":"s"}${stmts.length?`, ${stmts.length} card statement${stmts.length>1?"s":""}`:""}</h3>
-    <p class="note">${[dupes?`${dupes} already imported`:"",skipped.length?`${skipped.length} non-transaction messages skipped`:""].filter(Boolean).map(x=>x+". ").join("")}${matched?`${matched} card bill payment${matched>1?"s":""} matched across your bank and card, kept once. `:""}They go to your Inbox to review; nothing is tagged until you confirm it there.</p>
+    <p class="note">${[dupes?`${dupes} already imported`:"",skipped.length?`${skipped.length} non-transaction messages skipped`:""].filter(Boolean).map(x=>x+". ").join("")}${twins?`${twins} already came by ${twins>1?"SMS or email":"the other channel"} and were left out. `:""}${matched?`${matched} card bill payment${matched>1?"s":""} matched across your bank and card, kept once. `:""}They go to your Inbox to review; nothing is tagged until you confirm it there.</p>
     ${stmts.map((s,i)=>`<div class="pick"><span class="name"><b>${esc(srcName(s.src))} statement</b><br><span class="sub">Bill of ${fmt(s.amt)}${s.due?`, due ${dShort(s.due)}`:""}: goes to your Inbox to confirm</span></span></div>`).join("")}
     ${fresh.map((x,i)=>{const src=x.src,pc=x.pairCard&&S.payables.find(p=>p.id===x.pairCard);
       return `<div class="smsItem" data-i="${i}" style="border-top:1px dashed var(--line);padding:10px 0">
-      <label class="pick" style="border:0;padding:0"><input type="checkbox" data-k="on" checked><span class="name"><b>${esc(x.merchant||(x.dir==="out"?"Payment":"Credit"))}</b><br><span class="sub">${dShort(x.date)}${x.last4?`, ending ${esc(x.last4)}`:""}${!src&&x.last4?", no matching account":""}${pc?`, card bill payment to ${esc(nm(pc))}`:""}</span></span><span class="amt ${x.dir==="out"?"minus":"plus"}">${x.dir==="out"?"−":"+"}${fmt(x.amt)}</span></label>
+      <label class="pick" style="border:0;padding:0"><input type="checkbox" data-k="on" checked><span class="name"><b>${esc(x.merchant||(x.dir==="out"?"Payment":"Credit"))}</b><br><span class="sub">${dShort(x.date)}${x.last4?`, ending ${esc(x.last4)}`:""}${!src&&x.last4?", no matching account":""}${pc?`, card bill payment to ${esc(nm(pc))}`:""}${x.chs&&x.chs.length>1?", by SMS and email":x.ch==="email"?", by email":""}${x.maybeDup?", may match an entry you added by hand":""}</span></span><span class="amt ${x.dir==="out"?"minus":"plus"}">${x.dir==="out"?"−":"+"}${fmt(x.amt)}</span></label>
       <div style="display:flex;gap:6px;margin-top:6px"><select data-k="src" style="flex:1;padding:8px" aria-label="Account or card">${srcOpts(src)}</select></div>
       <details style="margin-top:4px"><summary class="sub">Message</summary><p class="sub">${esc(x.text)}</p></details></div>`}).join("")}
     <button class="btn primary" id="save" style="width:100%;margin-top:12px">Send to Inbox</button>`;
@@ -1832,7 +1907,7 @@ function review(raw){
       const old=pairWith(me,S.txns.filter(t=>!t.adjust));
       if(old&&isCardCredit(me)){if(old.tag.type==="untagged"){old.pairCard=src.slice(2);old.gapCash=Math.round((me.amt-old.amt)*100)/100}continue}
       let pairCard=x.pairCard,gapCash=x.gapCash||0;if(old&&isCardCredit(old)){pairCard=old.src.slice(2);gapCash=Math.round((old.amt-me.amt)*100)/100;removeTxn(old)}
-      n++;addTxn({date:x.date,amt:x.amt,dir:x.dir,src,tag:{type:"untagged"},note:x.merchant||(pairCard?"Card bill payment":""),sms:x.text.slice(0,300),l4:x.last4||"",pairCard,gapCash:gapCash>0.5?gapCash:0});
+      n++;addTxn({date:x.date,amt:x.amt,dir:x.dir,src,tag:{type:"untagged"},note:x.merchant||(pairCard?"Card bill payment":""),sms:x.text.slice(0,300),l4:x.last4||"",pairCard,gapCash:gapCash>0.5?gapCash:0,ch:x.chs||[x.ch||"sms"],ref:x.ref||"",maybeDup:x.maybeDup||null});
     }
     if(S.smsSeen.length>4000)S.smsSeen=S.smsSeen.slice(-4000);
     done(`Sent ${n} transaction${n===1?"":"s"}${stmts.length?` and ${stmts.length} bill${stmts.length>1?"s":""}`:""} to your Inbox`);go("inbox");
