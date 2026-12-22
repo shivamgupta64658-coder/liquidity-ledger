@@ -907,7 +907,9 @@ function personSheet(k){
     <div class="grid2" style="margin-top:14px"><button class="btn primary" id="pb">They paid me</button><button class="btn" id="pf">I paid for them</button><button class="btn" id="pm">They owe more</button><button class="btn" id="pg">Money I hold for them</button>${r0&&p.net>0.5?`<button class="btn" id="pw" style="grid-column:1/-1">Write off part of it</button>`:""}</div>
     ${p.recv.length+p.pay.length>1?`<h3 style="margin-top:18px;font-size:1rem">Made up of</h3><div class="entries">${p.recv.map(r=>`<div data-r="${r.id}" style="cursor:pointer"><span>${esc(r.name)}${r.basis==="lt"?" (long-term)":""}</span><span>${pm(rAmt(r))}</span></div>`).join("")}${p.pay.map(x=>`<div data-p="${x.id}" style="cursor:pointer"><span>You owe: ${esc(x.name)}</span><span>−${fmt(owed(x))}</span></div>`).join("")}</div>`:""}
     <h3 style="margin-top:18px;font-size:1rem">History</h3><div class="entries">${hist.map(e=>`<div><span>${dShort(e.date)||"opening"}${e.note?", "+esc(e.note):""}</span><span class="${e.amt<0?"down":"up"}">${pm(e.amt)}</span></div>`).join("")||`<p class="muted small">Nothing yet.</p>`}</div>
+    <button class="btn primary wide" id="ps" style="margin-top:14px">Share statement</button>
     <div class="btns">${r0?`<button class="btn" id="pd">Details</button>`:""}<button class="btn" data-close>Close</button></div>`,()=>{
+    $("ps").onclick=()=>stmtSheet(k);
     $("pb").onclick=()=>addFlow({choice:"back",person:r0?r0.id:null});
     $("pf").onclick=()=>addFlow({choice:"for",person:r0?r0.id:null});
     $("pm").onclick=()=>{if(r0)editRecv(r0.id);else{S.receivables.push({id:uid(),name:p.name,note:"",basis:"now",entries:[]});save();editRecv(S.receivables[S.receivables.length-1].id)}};
@@ -916,6 +918,94 @@ function personSheet(k){
     $("pw")&&($("pw").onclick=()=>{preState=null;writeOff((p.recv.filter(r=>r.basis!=="lt"&&rAmt(r)>0.5).sort((a,b)=>rAmt(b)-rAmt(a))[0]||r0).id)});
     sheet.querySelectorAll("[data-r]").forEach(el=>el.onclick=()=>editRecv(el.dataset.r));
     sheet.querySelectorAll("[data-p]").forEach(el=>el.onclick=()=>editPay(el.dataset.p));
+  });
+}
+
+/* ---------- Statement to share ---------- */
+function stmtRows(p){
+  const multi=p.recv.length+p.pay.length>1;
+  const cap=t=>t.charAt(0).toUpperCase()+t.slice(1);
+  let rows=p.recv.flatMap(r=>r.entries.map((e,i)=>({rid:r.id,date:e.date||"",i,amt:e.amt,note:cap((/^paid for (them|him|her)$/i.test(e.note||"")?"":e.note)||(!e.date?"Opening balance":e.amt>0?"Paid on your behalf":"Received from you"))+(multi&&r.name!==pName(r)?` · ${r.name}`:"")})));
+  // moves between this person's own items (for example short-term to long-term) are not real money: drop matching pairs
+  rows.forEach(a=>{if(a.skip||a.amt<=0)return;const b=rows.find(x=>!x.skip&&x!==a&&x.rid!==a.rid&&x.date===a.date&&Math.abs(x.amt+a.amt)<0.01);if(b){a.skip=b.skip=true}});
+  rows=rows.filter(r=>!r.skip);
+  rows.forEach(r=>{if(r.amt<0&&/written off|write-off|waive/i.test(r.note)){r.waive=true;r.note="Waived"}});
+  p.pay.forEach(x=>rows.push({date:x.due||today(),i:0,amt:-owed(x),note:"I hold for you: "+(x.note||x.name)}));
+  rows.sort((a,b)=>(a.date||"0").localeCompare(b.date||"0")||a.i-b.i);
+  let bal=0;rows.forEach(r=>{bal+=r.amt;r.bal=Math.round(bal*100)/100});
+  return rows;
+}
+function stmtSlice(rows,mode){
+  let from=0;
+  if(mode==="settled"){for(let i=rows.length-2;i>=0;i--)if(Math.abs(rows[i].bal)<0.5){from=i+1;break}}
+  else if(mode==="3m"){const d=new Date();d.setMonth(d.getMonth()-3);const c=ymd(d);const j=rows.findIndex(r=>r.date&&r.date>=c);from=j<0?rows.length:j}
+  if(rows.length-from>34)from=rows.length-34;
+  const bf=from>0?rows[from-1].bal:0;
+  return{bf,list:rows.slice(from)};
+}
+function stmtText(p,sl){
+  const me=(S.settings.myName||"").trim(),net=sl.list.length?sl.list[sl.list.length-1].bal:sl.bf;
+  const L=[`*Statement: ${p.name}*`,`As on ${dLong(today())}`,""];
+  if(Math.round(sl.bf))L.push(`Brought forward: ${sgn(sl.bf)}`);
+  sl.list.forEach(r=>L.push(`${r.date?dShort(r.date)+" · ":""}${r.note} · ${r.amt>0?"+":"−"}${fmt(Math.abs(r.amt))}`));
+  L.push("",Math.round(net)===0?"*All settled*":net>0?`*Balance due: ${fmt(net)}*`:`*Balance I owe you: ${fmt(-net)}*`);
+  if(me)L.push(`— ${me}`);
+  return L.join("\n");
+}
+async function stmtCanvas(p,sl){
+  try{await Promise.all(["700 44px Sora","600 30px Sora","500 26px Figtree","600 26px Figtree"].map(f=>document.fonts.load(f)))}catch(e){}
+  const W=1080,P=64,me=(S.settings.myName||"").trim(),list=sl.list,net=list.length?list[list.length-1].bal:sl.bf;
+  const added=list.reduce((a,r)=>a+Math.max(0,r.amt),0),paid=list.reduce((a,r)=>a+(r.waive?0:Math.max(0,-r.amt)),0);
+  const RH=64,nRows=list.length+(Math.round(sl.bf)?1:0),H=560+Math.max(1,nRows)*RH+150;
+  const c=document.createElement("canvas");c.width=W;c.height=H;const g=c.getContext("2d");
+  const ink="#1B1D23",mute="#7A7F8C",line="#E6E3DA",gold="#B9861E",green="#1F8A5B",red="#C0392B";
+  const T=(t,x,y,f,col,al="left")=>{g.font=f;g.fillStyle=col;g.textAlign=al;g.fillText(t,x,y)};
+  const fit=(t,w,f)=>{g.font=f;if(g.measureText(t).width<=w)return t;while(t.length>1&&g.measureText(t+"…").width>w)t=t.slice(0,-1);return t+"…"};
+  g.fillStyle="#FBFAF7";g.fillRect(0,0,W,H);
+  g.fillStyle="#14161B";g.fillRect(0,0,W,250);
+  T("STATEMENT OF ACCOUNT",P,82,"600 24px Figtree, Helvetica, Arial, sans-serif","#E9B44C");
+  T(fit(p.name,W-2*P,"700 56px Sora, Figtree, Helvetica, Arial, sans-serif"),P,156,"700 56px Sora, Figtree, Helvetica, Arial, sans-serif","#FFFFFF");
+  T([me?`From ${me}`:"",`As on ${dLong(today())}`].filter(Boolean).join("  ·  "),P,208,"500 26px Figtree, Helvetica, Arial, sans-serif","#B8BCC6");
+  // summary
+  const y0=290,bw=(W-2*P-32)/3;
+  [["Added",fmt(added),ink],["Paid back",fmt(paid),green],[Math.round(net)===0?"Balance":net>0?"Balance due":"I owe you",fmt(Math.abs(net)),Math.round(net)===0?mute:net>0?red:green]].forEach(([l,v,col],i)=>{
+    const x=P+i*(bw+16);g.fillStyle=i===2?"#F4EBD6":"#FFFFFF";g.strokeStyle=line;g.lineWidth=2;g.beginPath();g.roundRect(x,y0,bw,128,20);g.fill();g.stroke();
+    T(l,x+24,y0+46,"500 24px Figtree, Helvetica, Arial, sans-serif",mute);T(v,x+24,y0+98,`${i===2?"700":"600"} ${i===2?38:34}px Sora, Figtree, Helvetica, Arial, sans-serif`,col)});
+  // table
+  const cols=[P,P+140,W-P-360,W-P-180,W-P];let y=480;
+  T("Date",cols[0],y,"600 22px Figtree, Helvetica, Arial, sans-serif",mute);T("Details",cols[1],y,"600 22px Figtree, Helvetica, Arial, sans-serif",mute);T("Added",cols[2],y,"600 22px Figtree, Helvetica, Arial, sans-serif",mute,"right");T("Paid",cols[3],y,"600 22px Figtree, Helvetica, Arial, sans-serif",mute,"right");T("Balance",cols[4],y,"600 22px Figtree, Helvetica, Arial, sans-serif",mute,"right");
+  y+=20;g.fillStyle=ink;g.fillRect(P,y,W-2*P,2);
+  const row=(d,n,a,b,bf,wv)=>{y+=RH;T(d,cols[0],y-22,"500 25px Figtree, Helvetica, Arial, sans-serif",mute);T(fit(n,cols[2]-cols[1]-170,"500 25px Figtree, Helvetica, Arial, sans-serif"),cols[1],y-22,bf?"600 25px Figtree, Helvetica, Arial, sans-serif":"500 25px Figtree, Helvetica, Arial, sans-serif",ink);
+    if(a>0)T(fmt(a),cols[2],y-22,"500 25px Figtree, Helvetica, Arial, sans-serif",ink,"right");if(a<0)T(fmt(-a),cols[3],y-22,"500 25px Figtree, Helvetica, Arial, sans-serif",wv?mute:green,"right");
+    T(sgn(b),cols[4],y-22,"600 25px Figtree, Helvetica, Arial, sans-serif",ink,"right");g.fillStyle=line;g.fillRect(P,y,W-2*P,1)};
+  if(Math.round(sl.bf))row("","Balance brought forward",0,sl.bf,true);
+  list.forEach(r=>row(r.date?dShort(r.date):"",r.note,r.amt,r.bal,false,r.waive));
+  if(!nRows){y+=RH;T("No entries in this period",cols[1],y-22,"500 25px Figtree, Helvetica, Arial, sans-serif",mute)}
+  y+=28;g.fillStyle=ink;g.fillRect(P,y,W-2*P,2);y+=60;
+  T(Math.round(net)===0?"All settled":net>0?"Balance due":"Balance I owe you",P,y,"600 30px Sora, Figtree, Helvetica, Arial, sans-serif",ink);T(fmt(Math.abs(net)),W-P,y,"700 36px Sora, Figtree, Helvetica, Arial, sans-serif",Math.round(net)===0?mute:net>0?red:green,"right");
+  T("Prepared with Baaki · The actual leftover",W/2,H-36,"500 20px Figtree, Helvetica, Arial, sans-serif","#A3A7B0","center");
+  return c;
+}
+function stmtSheet(k){
+  const p=peopleMap().get(k);if(!p)return;const rows=stmtRows(p);let mode="all",canvas=null,sl=null;
+  const hasSettled=rows.slice(0,-1).some(r=>Math.abs(r.bal)<0.5);
+  open(`<h3>Statement for ${esc(p.name)}</h3>
+    ${sel("sm","Show",[["all","Full history"],...(hasSettled?[["settled","Since last settled"]]:[]),["3m","Last 3 months"]],mode)}
+    ${(S.settings.myName||"").trim()?"":field("me","Your name on the statement (optional)","")}
+    <div id="sp" style="margin-top:10px;border-radius:14px;overflow:hidden;background:#fff;min-height:120px"></div>
+    <div class="grid2" style="margin-top:12px"><button class="btn primary" id="si">Share image</button><button class="btn" id="st">Share as text</button></div>
+    <div class="btns"><button class="btn" id="sd">Save image</button><button class="btn" data-close>Close</button></div>`,()=>{
+    const draw=async()=>{sl=stmtSlice(rows,mode);canvas=await stmtCanvas(p,sl);const im=new Image();im.src=canvas.toDataURL("image/png");im.style.cssText="width:100%;display:block";$("sp").innerHTML="";$("sp").appendChild(im)};
+    const keepName=()=>{const e=$("me");if(e&&e.value.trim()){S.settings.myName=e.value.trim();save()}};
+    $("sm").onchange=()=>{mode=val("sm");draw()};
+    $("me")&&($("me").onchange=()=>{keepName();draw()});
+    const file=()=>new Promise(r=>canvas.toBlob(b=>r(new File([b],`Statement-${p.name.replace(/[^\w]+/g,"-")}-${today()}.png`,{type:"image/png"})),"image/png"));
+    const saveImg=async()=>{const f=await file(),a=document.createElement("a");a.href=URL.createObjectURL(f);a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)};
+    $("si").onclick=async()=>{keepName();if(!canvas)return;const f=await file();
+      if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f],title:`Statement: ${p.name}`})}catch(e){}}else{await saveImg();toast("Image saved. Attach it in WhatsApp.",false)}};
+    $("st").onclick=async()=>{keepName();const t=stmtText(p,sl);if(navigator.share){try{await navigator.share({text:t})}catch(e){}}else window.open("https://wa.me/?text="+encodeURIComponent(t),"_blank")};
+    $("sd").onclick=()=>{keepName();saveImg()};
+    draw();
   });
 }
 
@@ -1012,6 +1102,7 @@ function addFlow(pre={}){
 function settingsSheet(){
   open(`<h3>Settings</h3>
     ${sel("lbl","Name for your main number",[["In hand","In hand"],["Real balance","Real balance"],["Clear balance","Clear balance"],["Spendable","Spendable"],["Free money","Free money"]],NUM_LABEL())}
+    ${field("myn","Your name on shared statements",(S.settings.myName||""))}
     ${chk("exp","Expert mode: full ledger, adjustments and accounting detail",isExpert())}
     <button class="btn wide" id="ok" style="margin-top:6px">Save settings</button>
     <h3 style="margin-top:20px;font-size:1rem">Recent changes</h3><div class="entries">${hist.length?[...hist].map((h,i)=>({h,i})).reverse().slice(0,10).map(({h,i})=>`<div><span>${esc(h.label)}<br><span class="muted small">${new Date(h.time).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})}</span></span><button class="btn" data-u="${i}" style="padding:4px 12px">Undo</button></div>`).join(""):`<p class="muted small">Changes you make appear here, and any can be undone.</p>`}</div>
@@ -1022,7 +1113,7 @@ function settingsSheet(){
     <button class="btn danger wide" id="er" style="margin-top:10px">Erase this ledger</button>
     <p class="muted small" style="margin-top:12px">Your data lives only on this device. Export a backup now and then.</p>`}
     <div class="btns"><button class="btn" data-close>Close</button></div>`,()=>{
-    $("ok").onclick=()=>{S.settings={...S.settings,label:val("lbl"),expert:$("exp").checked};if(!S.settings.expert&&tab==="ledger")tab="home";done("Updated settings")};
+    $("ok").onclick=()=>{S.settings={...S.settings,label:val("lbl"),expert:$("exp").checked,myName:val("myn").trim()};if(!S.settings.expert&&tab==="ledger")tab="home";done("Updated settings")};
     sheet.querySelectorAll("[data-u]").forEach(b=>b.onclick=()=>{const i=+b.dataset.u,n=hist.length-i;if(confirm(n>1?`Undo “${hist[i].label}” and the ${n-1} later change${n>2?"s":""}?`:`Undo “${hist[i].label}”?`))undoTo(i)});
     $("dm").onclick=()=>{preState=null;MODE()==="demo"?exitDemo():enterDemo()};
     $("dr")&&($("dr").onclick=()=>{preState=null;startDemo()});$("pn")&&($("pn").onclick=()=>{preState=null;changePin()});
@@ -1382,13 +1473,13 @@ function cardSheet(id){
   ev.slice(0,80).forEach(x=>{if(x.date.slice(0,7)!==last){last=x.date.slice(0,7);rows+=`<p class="muted small sublabel" style="margin-top:14px">${mLabel(last)}</p>`}
     rows+=`<button class="prow" data-tx="${x.t.id}"><span class="${x.kind==="pay"||x.kind==="credit"?"up":x.kind==="bill"?"gold":"muted"}">${svg(icon[x.kind],18)}</span><span class="grow"><b>${esc(x.title)}</b><span class="muted small">${dShort(x.date)}, ${esc(x.sub)}</span></span><span class="end"><span class="num ${x.e<0?"up":x.e>0?"down":"muted"}">${x.kind==="bill"?"":x.e<0?"−"+fmt(-x.e):"+"+fmt(x.e)}</span><span class="muted small">owed ${fmt(x.run)}</span></span></button>`});
   open(`<h3>${esc(nm(p))}</h3>
-    <div class="duo" style="margin-top:4px"><div class="card" style="background:var(--bg)"><p class="muted small">Billed${p.due&&b>0.5?`, due ${dShort(p.due)}`:""}</p><p class="num big ${b>0.5&&d!=null&&d<=5?"down":""}">${fmt(b)}</p></div><div class="card" style="background:var(--bg)"><p class="muted small">Unbilled${nextStmt?`, bills ${dShort(nextStmt)}`:""}</p><p class="num big">${fmt(u)}</p></div></div>
+    <div class="duo" style="margin-top:4px"><div class="card" style="background:var(--bg)"><p class="muted small">Billed${p.due&&b>0.5?`, due ${dShort(p.due)}`:""}</p><p class="num big ${b>0.5&&d!=null&&d<=5?"down":""}">${fmt(b)}</p>${b>0.5&&N(p.minDue)?`<p class="muted small">Minimum ${fmt(Math.min(b,N(p.minDue)))}</p>`:""}</div><div class="card" style="background:var(--bg)"><p class="muted small">Unbilled${nextStmt?`, bills ${dShort(nextStmt)}`:""}</p><p class="num big">${fmt(u)}</p></div></div>
     ${lim?`<p class="muted small" style="margin:10px 0 0">${fmt(lim-b-u)} available of ${fmt(lim)} limit</p><span class="bar"><i class="${(b+u)/lim>0.3?"goldbg":"upbg"}" style="width:${Math.min(100,(b+u)/lim*100)}%"></i></span>`:""}
-    <div class="grid2" style="margin-top:14px"><button class="btn primary" id="cp" ${b+u>0.5?"":"disabled"}>Pay this card</button><button class="btn" id="ce">Card details</button></div>
+    <div class="grid2" style="margin-top:14px"><button class="btn primary" id="cp" ${b+u>0.5?"":"disabled"}>Pay this card</button><button class="btn" id="cb" ${u>0.5?"":"disabled"}>Move unbilled to billed</button><button class="btn" id="ce" style="grid-column:1/-1">Card details</button></div>
     <h3 style="margin-top:20px;font-size:1rem">History</h3>
     ${rows||`<p class="muted small">Spends, bills and payments on this card will show here.</p>`}
     <div class="btns"><button class="btn" data-close>Close</button></div>`,()=>{
-    $("cp").onclick=()=>payNow(p);$("ce").onclick=()=>editPay(p.id);
+    $("cp").onclick=()=>payNow(p);$("cb").onclick=()=>billSheet(p);$("ce").onclick=()=>editPay(p.id);
     sheet.querySelectorAll("[data-tx]").forEach(el=>el.onclick=()=>editTxn(el.dataset.tx));
   });
 }
@@ -1434,17 +1525,33 @@ function payNow(p){
       done(`Paid ${fmt(a)} to ${p.name}`)};
   });
 }
-function confirmStmt(id){
-  const p=S.payables.find(x=>x.id===id),sd=stmtDate(p),tot=N(p.billed)+N(p.unbilled);
-  let due="";if(p.dueDay){let d=addMonths(parseD(sd),0,+p.dueDay);if(d<=parseD(sd))d=addMonths(parseD(sd),1,+p.dueDay);due=ymd(d)}else due=ymd(new Date(parseD(sd).getTime()+20*864e5));
-  open(`<h3>${esc(nm(p))} statement, ${dShort(sd)}</h3>
-    <p class="note" style="margin-top:0">The app expects ${fmt(tot)}: ${fmt(p.billed)} still billed plus ${fmt(p.unbilled)} unbilled. Enter the total due shown on the actual statement, which may include fees or card EMIs.</p>
-    ${field("a","Total due on the statement",Math.round(tot),"number","amount")}${field("d","Due date",due,"date")}
-    <div class="btns"><button class="btn" id="skip">Skip this one</button><button class="btn primary" id="ok">Confirm bill</button></div>`,()=>{
-    $("ok").onclick=()=>{const a=num("a");setBill(p,a,val("d")||null,sd);done(`${p.name} billed ${fmt(a)}`)};
-    $("skip").onclick=()=>{p.lastStmt=sd;done(`Skipped ${p.name} statement`)};
+function confirmStmt(id){const p=S.payables.find(x=>x.id===id);if(p)billSheet(p,{sd:stmtDate(p),banner:true})}
+function billSheet(p,o={}){
+  const FEE="Card fees and interest";if(!S.heads.out.includes(FEE))S.heads.out.push(FEE);
+  const sd0=o.sd||stmtDate(p)||today(),b=N(p.billed),u=N(p.unbilled);
+  const dueFor=sd=>{if(p.dueDay){let d=addMonths(parseD(sd),0,+p.dueDay);if(d<=parseD(sd))d=addMonths(parseD(sd),1,+p.dueDay);return ymd(d)}return ymd(new Date(parseD(sd).getTime()+20*864e5))};
+  open(`<h3>Move unbilled to billed</h3><p class="muted small" style="margin-top:0">${esc(nm(p))}. Use this when the statement is generated. Spends after the statement date stay unbilled.</p>
+    ${field("sd","Statement date",sd0,"date")}
+    <div class="entries" style="margin:8px 0"><div><span>Unbilled now</span><span class="num">${fmt(u)}</span></div><div><span>Earlier bill still unpaid</span><span class="num">${fmt(b)}</span></div></div>
+    ${field("mv","Unbilled amount on this statement",Math.round(u*100)/100,"number","amount")}
+    <div class="grid2">${field("fe","Fees, interest or charges (optional)","","number")}<label class="f"><span>Count fees as</span><select id="ft">${gapLineOpts()}</select></label></div>
+    <div class="card" style="background:var(--bg);margin:10px 0"><p class="muted small">Total amount due</p><p class="num big" id="tot"></p><p class="muted small" id="totx"></p></div>
+    <p class="muted small" style="margin:-4px 0 8px">If the statement shows a different total, change the unbilled amount or add the difference as fees.</p>
+    <div class="grid2">${field("mn","Minimum due (optional)","","number")}${field("dd","Due date",dueFor(sd0),"date")}</div>
+    <div class="btns">${o.banner?`<button class="btn" id="skip">Skip this one</button>`:`<button class="btn" data-close>Cancel</button>`}<button class="btn primary" id="ok">Move to billed</button></div>`,()=>{
+    $("ft").value="h:"+FEE;
+    const calc=()=>{const mv=Math.max(0,num("mv")),fe=Math.max(0,num("fe")),t=b+mv+fe;$("tot").textContent=fmt(t);
+      $("totx").textContent=[b>0.5?`${fmt(b)} earlier bill`:"",`${fmt(mv)} from unbilled`,fe>0.5?`${fmt(fe)} fees`:""].filter(Boolean).join(" + ")+(mv>u+0.5?`. That is ${fmt(mv-u)} more than the unbilled amount the app knows about; add missing spends first, or put the difference in fees.`:mv<u-0.5?`. ${fmt(u-mv)} stays unbilled for the next statement.`:"");
+      $("ok").disabled=mv>u+0.5;return{mv,fe,t}};
+    ["mv","fe"].forEach(k=>$(k).oninput=calc);$("sd").onchange=()=>{$("dd").value=dueFor(val("sd")||today())};calc();
+    $("ok").onclick=()=>{const {mv,fe}=calc(),sd=val("sd")||today(),due=val("dd")||null,mn=num("mn");
+      withHist(`${p.name} billed ${fmt(b+mv+fe)}`,()=>{
+        if(fe>0.5)addTxn({date:sd,amt:fe,dir:"out",src:"p:"+p.id,tag:tagFrom(val("ft"),"out",sd),note:`${p.name} fees and charges`});
+        setBill(p,b+mv+fe,due,sd);p.minDue=mn>0?mn:null})};
+    $("skip")&&($("skip").onclick=()=>{p.lastStmt=sd0;done(`Skipped ${p.name} statement`)});
   });
 }
+
 function setBill(p,a,due,sd){const tot=N(p.billed)+N(p.unbilled),nb=a,nu=Math.max(0,tot-a);
   const prevB=N(p.billed),prevU=N(p.unbilled);
   const x=adjTxn(`${p.name} statement`,[{t:`p:${p.id}:billed`,d:nb-prevB},{t:`p:${p.id}:unbilled`,d:nu-prevU}],sd||today(),{amt:a,dir:"out"});
